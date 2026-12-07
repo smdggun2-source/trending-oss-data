@@ -23,3 +23,30 @@ Gzipped JSON:
 ```sh
 GITHUB_TOKEN=... MIN_STARS=20000 node src/snapshot.mjs
 ```
+
+## Star gains (trending-latest.json.gz)
+
+`src/trending.mjs` runs every hour (`trending.yml`). It keeps one count of new stars
+per day per repository and writes the lists the app shows:
+
+`https://github.com/smdggun2-source/trending-oss-data/releases/download/latest/trending-latest.json.gz`
+
+```json
+{ "date": "2026-12-07", "asOf": "2026-12-06",
+  "coverage": { "done": 127230, "total": 127230 },
+  "periods": [30, 90, 365],
+  "fields": ["full_name", "stars", "forks", "description", "language", "license", "pushed_at", "created_at", "archived", "gains", "exact"],
+  "repos": [[...], ...],
+  "lists": { "30": { "many": [0, 5, ...], "fast": [...] }, "90": {...}, "365": {...}, "all": [...] } }
+```
+
+- `gains` and `exact` have one value per period. `exact: 0` means the gain was extrapolated
+  (only repositories too slow to make any list are fetched with less than a year of history).
+- `many` sorts by stars received; `fast` by stars received / max(stars at the start, 500).
+- Past daily counts come from GitHub's star-history endpoint. Filling all repositories the
+  first time takes about a week of hourly runs; `coverage` shows how far it is.
+- The per-day counts live in the `state` release (`history.json.gz`).
+
+```sh
+GITHUB_TOKEN=... SNAPSHOT=snapshot-latest.json.gz MAX_MINUTES=1 node src/trending.mjs
+```

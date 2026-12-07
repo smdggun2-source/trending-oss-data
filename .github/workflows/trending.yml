@@ -1,0 +1,47 @@
+name: trending
+
+on:
+  schedule:
+    - cron: '40 * * * *'   # hourly: backfill uses each hour's API allowance, then folds in new snapshots
+  workflow_dispatch:
+
+permissions:
+  contents: write   # releases
+
+concurrency:
+  group: trending
+  cancel-in-progress: false
+
+jobs:
+  trending:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+
+      - name: Download snapshot and state
+        run: |
+          mkdir -p in
+          gh release download latest -p snapshot-latest.json.gz -D in
+          gh release download state -p history.json.gz -D in || echo "no state yet, starting fresh"
+
+      - name: Update gains
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SNAPSHOT: in/snapshot-latest.json.gz
+          STATE_IN: in/history.json.gz
+          MAX_MINUTES: '45'
+        run: node src/trending.mjs | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish
+        run: |
+          if [ ! -f out/history.json.gz ]; then echo "nothing to publish"; exit 0; fi
+          gh release view state >/dev/null 2>&1 || gh release create state --title "State" --notes "Per-day star counts used to compute gains. Internal; the app reads trending-latest.json.gz from the latest release."
+          gh release upload state out/history.json.gz --clobber
+          gh release upload latest out/trending-latest.json.gz --clobber
