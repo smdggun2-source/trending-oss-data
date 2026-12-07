@@ -148,6 +148,8 @@ async function main() {
   }
   const pending = snap.rows.filter((r) => !repos[String(r[0])]).length;
   console.log(`backfilled ${filled}, pending ${pending}, ${calls} calls, ${((Date.now() - started) / 60000).toFixed(1)} min`);
+  await mkdir(OUT_DIR, { recursive: true });
+  await writeFile(join(OUT_DIR, "pending.txt"), String(pending));
 
   if (!changed) { console.log('nothing changed'); return; }
 
