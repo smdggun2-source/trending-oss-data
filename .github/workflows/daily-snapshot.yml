@@ -1,0 +1,66 @@
+name: daily-snapshot
+
+on:
+  schedule:
+    - cron: '5 0 * * *'   # 00:05 UTC = 09:05 KST
+  workflow_dispatch:
+    inputs:
+      min_stars:
+        description: 'Minimum stars (anything other than 500 is a test run and is not published)'
+        default: '500'
+
+permissions:
+  contents: write   # releases + monthly keepalive commit
+  actions: write    # re-enable this workflow (60-day inactivity rule)
+
+concurrency:
+  group: daily-snapshot
+  cancel-in-progress: false
+
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      GH_TOKEN: ${{ github.token }}
+      MIN_STARS: ${{ inputs.min_stars || '500' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Collect snapshot
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node src/snapshot.mjs
+
+      - name: Publish to releases
+        if: env.MIN_STARS == '500'
+        run: |
+          DATE=$(date -u +%F)
+          FILE="out/snapshot-$DATE.json.gz"
+          TAG="snapshots-${DATE:0:7}"
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Snapshots ${DATE:0:7}" --notes "Daily snapshots for ${DATE:0:7}."
+          gh release upload "$TAG" "$FILE" --clobber
+          cp "$FILE" out/snapshot-latest.json.gz
+          gh release view latest >/dev/null 2>&1 || gh release create latest --title "Latest snapshot" --notes "Always the most recent daily snapshot."
+          gh release upload latest out/snapshot-latest.json.gz --clobber
+          echo "published $FILE ($(du -h "$FILE" | cut -f1))" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Test run summary
+        if: env.MIN_STARS != '500'
+        run: echo "test run with MIN_STARS=$MIN_STARS, not published" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the schedule alive
+        if: always()
+        run: |
+          gh api -X PUT "repos/${{ github.repository }}/actions/workflows/daily-snapshot.yml/enable"
+          if [ "$(date -u +%d)" = "01" ]; then
+            date -u +%FT%TZ > status.txt
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add status.txt
+            git commit -m "keepalive: $(date -u +%F)" && git push
+          fi
