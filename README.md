@@ -44,7 +44,7 @@ per day per repository and writes the lists the app shows:
   (only repositories too slow to make any list are fetched with less than a year of history).
 - `many` sorts by stars received; `fast` by stars received / max(stars at the start, 500).
 - Past daily counts come from GitHub's star-history endpoint. Filling all repositories the
-  first time takes about a week of hourly runs; `coverage` shows how far it is.
+  first time takes about a day of hourly runs; `coverage` shows how far it is.
 - The per-day counts live in the `state` release (`history.json.gz`).
 
 ```sh

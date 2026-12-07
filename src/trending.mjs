@@ -54,7 +54,7 @@ async function get(url) {
     });
     const remaining = Number(res.headers.get('x-ratelimit-remaining'));
     if (res.ok) {
-      if (remaining < 5) outOfBudget = true;
+      if (remaining < 100) outOfBudget = true; // leave some for publishing
       const next = /<([^>]+)>;\s*rel="next"/.exec(res.headers.get('link') || '')?.[1] || null;
       return { status: res.status, data: await res.json(), next };
     }
