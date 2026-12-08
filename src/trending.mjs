@@ -54,7 +54,7 @@ async function get(url) {
     });
     const remaining = Number(res.headers.get('x-ratelimit-remaining'));
     if (res.ok) {
-      if (remaining < 100) outOfBudget = true; // leave some for publishing
+      if (remaining < 600) outOfBudget = true; // leave some for health checks and publishing
       const next = /<([^>]+)>;\s*rel="next"/.exec(res.headers.get('link') || '')?.[1] || null;
       return { status: res.status, data: await res.json(), next };
     }
@@ -237,15 +237,57 @@ async function main() {
     } catch (e) { console.warn(`  outside-author count failed: ${e.message}`); }
   }
   console.log(`counted outside authors for ${flagged.filter((x) => x.check.length > 4).length}/${flagged.length} low-fork repositories`);
+
+  // 6. Health facts for the app's three lights, once a day per listed repository
+  //    (the app itself has no token, and unauthenticated calls are 60 an hour):
+  //    commits on the default branch in 30 days, archived, latest release, and the
+  //    repository's published security advisories (total, without a patched version).
+  state.health ??= {};
+  const listed = [...used.keys()];
+  const stale = listed.filter((id) => state.health[id]?.d !== snapDay);
+  const since30 = new Date((snapDay - 30) * DAY).toISOString();
+  const headers = { Authorization: `Bearer ${TOKEN}`, 'User-Agent': 'trending-oss-data', Accept: 'application/vnd.github+json' };
+  for (let i = 0; i < stale.length; i += 20) {
+    const batch = stale.slice(i, i + 20);
+    const query = '{' + batch.map((id, k) => {
+      const [o, n] = byId.get(id).row[1].split('/');
+      return `r${k}: repository(owner: ${JSON.stringify(o)}, name: ${JSON.stringify(n)}) { isArchived latestRelease { tagName }
+        defaultBranchRef { target { ... on Commit { history(since: ${JSON.stringify(since30)}) { totalCount } } } } }`;
+    }).join(' ') + '}';
+    let data = {};
+    try {
+      const res = await fetch('https://api.github.com/graphql', { method: 'POST', body: JSON.stringify({ query }), headers });
+      data = (await res.json()).data || {};
+    } catch (e) { console.warn(`  health query failed: ${e.message}`); continue; }
+    for (const [k, id] of batch.entries()) {
+      const r = data[`r${k}`];
+      if (!r) continue;
+      let adv = null;
+      try {
+        const res = await fetch(`https://api.github.com/repos/${byId.get(id).row[1]}/security-advisories?state=published&per_page=100`, { headers });
+        if (res.ok) {
+          const list = (await res.json()).filter((a) => !a.withdrawn_at);
+          adv = [list.length, list.filter((a) => (a.vulnerabilities || []).some((v) => !v.patched_versions)).length];
+        }
+      } catch { /* leave adv unknown */ }
+      state.health[id] = { d: snapDay, c30: r.defaultBranchRef?.target?.history?.totalCount ?? null, arch: r.isArchived ? 1 : 0, tag: r.latestRelease?.tagName || '', adv };
+    }
+  }
+  for (const id of Object.keys(state.health)) if (snapDay - state.health[id].d > 30) delete state.health[id];
+  console.log(`health facts: ${stale.length} refreshed, ${listed.length} listed`);
+  const healthOf = (id) => {
+    const h = state.health[id];
+    return h ? [h.c30, h.arch, h.tag, h.adv ? h.adv[0] : null, h.adv ? h.adv[1] : null, isoOf(h.d)] : null;
+  };
   const out = {
     date: snap.date,
     asOf: isoOf(snapDay - 1),
     coverage: { done: snap.rows.length - pending, total: snap.rows.length },
     periods: PERIODS,
-    fields: ['full_name', 'stars', 'forks', 'description', 'language', 'license', 'pushed_at', 'created_at', 'archived', 'gains', 'exact', 'star_check'],
+    fields: ['full_name', 'stars', 'forks', 'description', 'language', 'license', 'pushed_at', 'created_at', 'archived', 'gains', 'exact', 'star_check', 'health'],
     repos: [...used.keys()].map((id) => {
       const { row, per, check } = byId.get(id);
-      return [row[1], row[2], row[3], row[4], row[5], row[6], row[7], row[8], row[9], per.map((p) => p.g), per.map((p) => (p.exact ? 1 : 0)), check];
+      return [row[1], row[2], row[3], row[4], row[5], row[6], row[7], row[8], row[9], per.map((p) => p.g), per.map((p) => (p.exact ? 1 : 0)), check, healthOf(id)];
     }),
     lists
   };

@@ -50,6 +50,9 @@ per day per repository and writes the lists the app shows:
   10 forks per 1,000 stars (bottom 1-2%; typical is ~100). 2: that, in a repository from
   the last 2 years, plus 80%+ of its stars in 3 days or 2+ such sibling repositories.
   Nothing is removed from the lists.
+- `health` is `[commits on the default branch in the last 30 days, archived (0/1), latest
+  release tag, published security advisories, advisories without a patched version,
+  day checked]`, refreshed once a day per listed repository. `null` values mean unknown.
 - `many` sorts by stars received; `fast` by stars received / max(stars at the start, 500).
 - Past daily counts come from GitHub's star-history endpoint. Filling all repositories the
   first time takes about a day of hourly runs; `coverage` shows how far it is.
