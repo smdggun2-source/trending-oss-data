@@ -153,31 +153,33 @@ async function main() {
 
   if (!changed) { console.log('nothing changed'); return; }
 
-  // 3. Star check. Forks per star are the one signal we have for every repository
-  //    (GitHub no longer shows who starred). Typical: ~100 forks per 1,000 stars;
-  //    under 10 is in the bottom 1-2%. Level 1 = worth a look, level 2 = suspicious:
-  //    a young repository whose low-fork stars also came in a 3-day burst, or whose
-  //    owner has 3+ young low-fork repositories. Old organisations' read-only mirrors
-  //    (symfony/*) also have few forks, so level 2 only applies to the last 2 years.
+  // 3. Star facts. GitHub no longer shows who starred, so we report observed facts
+  //    only; the app shows them as one plain line, never as a verdict or a filter.
+  //    Forks per 1,000 stars: typical ~100, under 10 is the bottom 1-2%.
+  //    star_check = [level, forks per 1,000 stars, % of stars in the busiest 3 days,
+  //                  other young low-fork repositories of the same owner]
+  //    level 0: nothing to say. 1: few forks. 2: few forks and (a 3-day burst or 3+
+  //    such repositories under the owner), young repositories only (read-only
+  //    mirrors of old organisations, e.g. symfony/*, also have few forks).
   const lowFork = (row) => row[3] * 1000 < 10 * row[2];
   const young = (row) => snapDay - dayOf(row[8]) <= 730;
   const ownerLow = {};
   for (const row of snap.rows) if (lowFork(row) && young(row)) { const o = row[1].split('/')[0]; ownerLow[o] = (ownerLow[o] || 0) + 1; }
   function starCheck(row, r) {
-    if (!lowFork(row)) return [0, ''];
-    if (!young(row)) return [1, 'lowfork'];
-    if (ownerLow[row[1].split('/')[0]] >= 3) return [2, 'cluster'];
+    const per1k = Math.round(row[3] * 1000 / Math.max(row[2], 1));
+    let tot = 0, best = 0;
     if (r) {
-      let tot = 0, best = 0;
       for (const n of r.c) tot += n;
       for (let i = 0; i + 3 <= r.c.length; i++) best = Math.max(best, r.c[i] + r.c[i + 1] + r.c[i + 2]);
-      if (tot >= 500 && best >= 0.8 * tot) return [2, 'burst'];
     }
-    return [1, 'lowfork'];
+    const burst = tot >= 500 ? Math.round(100 * best / tot) : 0;
+    const siblings = young(row) && lowFork(row) ? (ownerLow[row[1].split('/')[0]] || 1) - 1 : 0;
+    let level = 0;
+    if (lowFork(row)) level = young(row) && (burst >= 80 || siblings >= 2) ? 2 : 1;
+    return [level, per1k, burst, siblings];
   }
 
-  // 4. Lists for the app. Level-2 repositories are left out of the lists; `hidden`
-  //    says which ones would have made the top, so the app can offer to show them.
+  // 4. Lists for the app.
   const scored = [];
   for (const row of snap.rows) {
     const r = repos[String(row[0])];
@@ -190,20 +192,16 @@ async function main() {
   }
   const used = new Map();
   const idx = ({ row }) => { if (!used.has(row[0])) used.set(row[0], used.size); return used.get(row[0]); };
-  const pick = (arr) => ({
-    ids: arr.filter((x) => x.check[0] < 2).slice(0, TOP).map(idx),
-    hidden: arr.slice(0, TOP).filter((x) => x.check[0] === 2).map(idx)
-  });
+  const pick = (arr) => arr.slice(0, TOP).map(idx);
   const lists = {};
   PERIODS.forEach((P, i) => {
     const has = scored.filter((x) => x.per[i].g > 0);
-    const many = pick([...has].sort((a, b) => b.per[i].g - a.per[i].g || b.row[2] - a.row[2]));
-    const fast = pick([...has].sort((a, b) => b.per[i].score - a.per[i].score || b.per[i].g - a.per[i].g));
-    lists[P] = { many: many.ids, fast: fast.ids, hidden: { many: many.hidden, fast: fast.hidden } };
+    lists[P] = {
+      many: pick([...has].sort((a, b) => b.per[i].g - a.per[i].g || b.row[2] - a.row[2])),
+      fast: pick([...has].sort((a, b) => b.per[i].score - a.per[i].score || b.per[i].g - a.per[i].g))
+    };
   });
-  const all = pick([...scored].sort((a, b) => b.row[2] - a.row[2]));
-  lists.all = all.ids;
-  lists.hidden = { all: all.hidden };
+  lists.all = pick([...scored].sort((a, b) => b.row[2] - a.row[2]));
   const byId = new Map(scored.map((x) => [x.row[0], x]));
   const out = {
     date: snap.date,

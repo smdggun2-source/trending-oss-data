@@ -42,11 +42,12 @@ per day per repository and writes the lists the app shows:
 
 - `gains` and `exact` have one value per period. `exact: 0` means the gain was extrapolated
   (only repositories too slow to make any list are fetched with less than a year of history).
-- `star_check` is `[level, reason]`: 0 normal; 1 `lowfork` (fewer than 10 forks per
-  1,000 stars, bottom 1-2%); 2 `burst` (that, plus 80% of the stars within 3 days) or
-  `cluster` (that, plus the owner has 3+ such repositories). Level 2 only applies to
-  repositories created in the last 2 years. Level-2 repositories are left out of the
-  lists; `lists[P].hidden` and `lists.hidden.all` name the ones that would have made the top.
+- `star_check` is `[level, forks per 1,000 stars, % of stars in the busiest 3 days,
+  other young low-fork repositories of the same owner]`. These are observed facts, not a
+  verdict: GitHub no longer shows who starred. Level 0: nothing unusual. 1: fewer than
+  10 forks per 1,000 stars (bottom 1-2%; typical is ~100). 2: that, in a repository from
+  the last 2 years, plus 80%+ of its stars in 3 days or 2+ such sibling repositories.
+  Nothing is removed from the lists.
 - `many` sorts by stars received; `fast` by stars received / max(stars at the start, 500).
 - Past daily counts come from GitHub's star-history endpoint. Filling all repositories the
   first time takes about a day of hourly runs; `coverage` shows how far it is.
