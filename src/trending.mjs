@@ -279,15 +279,19 @@ async function main() {
     const h = state.health[id];
     return h ? [h.c30, h.arch, h.tag, h.adv ? h.adv[0] : null, h.adv ? h.adv[1] : null, isoOf(h.d)] : null;
   };
+  // Korean descriptions, translated once each by translate.mjs (see there).
+  const KO_IN = process.env.KO_IN || 'in/translations.json.gz';
+  const ko = existsSync(KO_IN) ? JSON.parse(gunzipSync(await readFile(KO_IN))) : {};
+  const koOf = (row) => (ko[row[1]] && ko[row[1]].s === (row[4] || '') ? ko[row[1]].t : null);
   const out = {
     date: snap.date,
     asOf: isoOf(snapDay - 1),
     coverage: { done: snap.rows.length - pending, total: snap.rows.length },
     periods: PERIODS,
-    fields: ['full_name', 'stars', 'forks', 'description', 'language', 'license', 'pushed_at', 'created_at', 'archived', 'gains', 'exact', 'star_check', 'health'],
+    fields: ['full_name', 'stars', 'forks', 'description', 'language', 'license', 'pushed_at', 'created_at', 'archived', 'gains', 'exact', 'star_check', 'health', 'desc_ko'],
     repos: [...used.keys()].map((id) => {
       const { row, per, check } = byId.get(id);
-      return [row[1], row[2], row[3], row[4], row[5], row[6], row[7], row[8], row[9], per.map((p) => p.g), per.map((p) => (p.exact ? 1 : 0)), check, healthOf(id)];
+      return [row[1], row[2], row[3], row[4], row[5], row[6], row[7], row[8], row[9], per.map((p) => p.g), per.map((p) => (p.exact ? 1 : 0)), check, healthOf(id), koOf(row)];
     }),
     lists
   };

@@ -62,6 +62,7 @@ jobs:
         run: |
           gh api -X PUT "repos/${{ github.repository }}/actions/workflows/daily-snapshot.yml/enable"
           gh api -X PUT "repos/${{ github.repository }}/actions/workflows/trending.yml/enable"
+          gh api -X PUT "repos/${{ github.repository }}/actions/workflows/translate.yml/enable"
           if [ "$(date -u +%d)" = "01" ]; then
             date -u +%FT%TZ > status.txt
             git config user.name "github-actions[bot]"

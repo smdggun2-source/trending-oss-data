@@ -1,0 +1,53 @@
+name: translate
+
+# Korean descriptions for the app. A small open model (Ollama on the runner's
+# CPU) translates each listed description once; the cache lives in the state
+# release, and trending.yml copies it into every app file it publishes.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '20 4 * * *'
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: translate
+  cancel-in-progress: false
+
+jobs:
+  translate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 200
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - name: Start the model
+        run: |
+          curl -fsSL https://ollama.com/install.sh | sh
+          ollama pull gemma3n:e4b
+      - name: Translate new descriptions
+        env:
+          MAX_MINUTES: '150'
+        run: |
+          mkdir -p in
+          gh release download latest -p trending-latest.json.gz -D in --clobber
+          gh release download state -p translations.json.gz -D in --clobber || echo "no translations yet"
+          node src/translate.mjs | tee -a "$GITHUB_STEP_SUMMARY"
+          gh release upload state out/translations.json.gz --clobber
+          # The app file may have been replaced while we worked: patch the newest one.
+          cp out/translations.json.gz in/translations.json.gz
+          gh release download latest -p trending-latest.json.gz -D in --clobber
+          node src/translate.mjs --apply
+          gh release upload latest out/trending-latest.json.gz --clobber
+      - name: Continue if some are left
+        if: always()
+        run: |
+          if [ -f out/translate-left.txt ] && [ "$(cat out/translate-left.txt)" != 0 ]; then
+            gh workflow run translate.yml && echo "more to translate in a new run"
+          fi

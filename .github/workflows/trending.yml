@@ -39,6 +39,7 @@ jobs:
           gh release download state -p history.json.gz -D in || echo "no state yet, starting fresh"
           for round in 1 2 3 4 5; do
             rm -rf out && gh release download latest -p snapshot-latest.json.gz -D in --clobber
+            gh release download state -p translations.json.gz -D in --clobber || echo "no translations yet"
             node src/trending.mjs | tee -a "$GITHUB_STEP_SUMMARY"
             if [ -f out/history.json.gz ]; then
               gh release view state >/dev/null 2>&1 || gh release create state --title "State" --notes "Per-day star counts used to compute gains. Internal; the app reads trending-latest.json.gz from the latest release."
@@ -61,6 +62,11 @@ jobs:
         run: |
           if [ -f out/pending.txt ] && [ "$(cat out/pending.txt)" != 0 ]; then
             gh workflow run trending.yml && echo "backfill continues in a new run"
+          fi
+          # Translate descriptions that are new to the lists (one run at a time).
+          tbusy=$(gh run list --workflow translate.yml --json status -q '[.[] | select(.status != "completed")] | length')
+          if [ -f out/trending-latest.json.gz ] && [ "$tbusy" = 0 ]; then
+            gh workflow run translate.yml && echo "started translation"
           fi
           today=$(date -u +%F)
           snap=$(node -e "console.log(JSON.parse(require('zlib').gunzipSync(require('fs').readFileSync('in/snapshot-latest.json.gz'))).date)" || echo none)
