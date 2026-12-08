@@ -84,18 +84,19 @@ async function main() {
       return cache[r[0]]?.s !== d;
     });
     console.log(`${todo.length} descriptions to translate with ${MODEL}`);
-    let done = 0, failed = 0, errors = 0;
+    let done = 0, failed = 0, errors = 0, broken = false;
     for (const r of todo) {
       if (Date.now() - t0 > MAX_MS) break;
       const d = r[di];
       let t = null;
       try { t = await translate(d); errors = 0; } catch (e) {
         console.log(`  ${r[0]}: ${e.message}`);
-        if (++errors >= 5) { console.log('the model is not answering; stopping'); break; }
+        if (++errors >= 5) { console.log('the model is not answering; stopping'); broken = true; break; }
       }
       if (t) { cache[r[0]] = { s: d, t }; done++; } else failed++;
     }
-    const left = todo.length - done - failed;
+    // A broken model server should not start run after run: report nothing left.
+    const left = broken ? 0 : todo.length - done - failed;
     console.log(`translated ${done}, failed ${failed}, left for next run ${left}`);
     // Forget repositories that have been off the lists for 30 days.
     const today = Date.parse(data.date) || Date.now();
