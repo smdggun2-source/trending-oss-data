@@ -157,7 +157,8 @@ async function main() {
   //    only; the app shows them as one plain line, never as a verdict or a filter.
   //    Forks per 1,000 stars: typical ~100, under 10 is the bottom 1-2%.
   //    star_check = [level, forks per 1,000 stars, % of stars in the busiest 3 days,
-  //                  other young low-fork repositories of the same owner]
+  //                  other young low-fork repositories of the same owner,
+  //                  outside issue/PR authors in 90 days (level >= 1 only; step 5)]
   //    level 0: nothing to say. 1: few forks. 2: few forks and (a 3-day burst or 3+
   //    such repositories under the owner), young repositories only (read-only
   //    mirrors of old organisations, e.g. symfony/*, also have few forks).
@@ -203,6 +204,39 @@ async function main() {
   });
   lists.all = pick([...scored].sort((a, b) => b.row[2] - a.row[2]));
   const byId = new Map(scored.map((x) => [x.row[0], x]));
+
+  // 5. For listed repositories with few forks, count outside people (not owner,
+  //    member, collaborator or earlier contributor; no bots) who opened an issue or
+  //    pull request in the last 90 days. One GraphQL query per 10 repositories.
+  const flagged = [...used.keys()].map((id) => byId.get(id)).filter((x) => x.check[0] >= 1);
+  const since = (snapDay - 90) * DAY;
+  const OUTSIDE = new Set(['NONE', 'FIRST_TIMER', 'FIRST_TIME_CONTRIBUTOR']);
+  const sub = 'first:100, orderBy:{field:CREATED_AT, direction:DESC}) { nodes { createdAt authorAssociation author { login } } }';
+  for (let i = 0; i < flagged.length; i += 10) {
+    const batch = flagged.slice(i, i + 10);
+    const query = '{' + batch.map((x, k) => {
+      const [o, n] = x.row[1].split('/');
+      return `r${k}: repository(owner: ${JSON.stringify(o)}, name: ${JSON.stringify(n)}) { issues(${sub} pullRequests(${sub} }`;
+    }).join(' ') + '}';
+    try {
+      const res = await fetch('https://api.github.com/graphql', {
+        method: 'POST', body: JSON.stringify({ query }),
+        headers: { Authorization: `Bearer ${TOKEN}`, 'User-Agent': 'trending-oss-data' }
+      });
+      const data = (await res.json()).data || {};
+      batch.forEach((x, k) => {
+        const r = data[`r${k}`];
+        if (!r) return;
+        const people = new Set();
+        for (const n of [...r.issues.nodes, ...r.pullRequests.nodes]) {
+          const login = n.author?.login;
+          if (login && !login.endsWith('[bot]') && OUTSIDE.has(n.authorAssociation) && Date.parse(n.createdAt) >= since) people.add(login);
+        }
+        x.check.push(people.size);
+      });
+    } catch (e) { console.warn(`  outside-author count failed: ${e.message}`); }
+  }
+  console.log(`counted outside authors for ${flagged.filter((x) => x.check.length > 4).length}/${flagged.length} low-fork repositories`);
   const out = {
     date: snap.date,
     asOf: isoOf(snapDay - 1),

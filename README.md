@@ -43,7 +43,9 @@ per day per repository and writes the lists the app shows:
 - `gains` and `exact` have one value per period. `exact: 0` means the gain was extrapolated
   (only repositories too slow to make any list are fetched with less than a year of history).
 - `star_check` is `[level, forks per 1,000 stars, % of stars in the busiest 3 days,
-  other young low-fork repositories of the same owner]`. These are observed facts, not a
+  other young low-fork repositories of the same owner, outside issue/PR authors in the
+  last 90 days]`. The last value is only there for level 1 and 2; it counts people with
+  no prior role in the repository (bots excluded). These are observed facts, not a
   verdict: GitHub no longer shows who starred. Level 0: nothing unusual. 1: fewer than
   10 forks per 1,000 stars (bottom 1-2%; typical is ~100). 2: that, in a repository from
   the last 2 years, plus 80%+ of its stars in 3 days or 2+ such sibling repositories.
