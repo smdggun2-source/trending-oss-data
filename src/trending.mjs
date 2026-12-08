@@ -153,7 +153,31 @@ async function main() {
 
   if (!changed) { console.log('nothing changed'); return; }
 
-  // 3. Lists for the app.
+  // 3. Star check. Forks per star are the one signal we have for every repository
+  //    (GitHub no longer shows who starred). Typical: ~100 forks per 1,000 stars;
+  //    under 10 is in the bottom 1-2%. Level 1 = worth a look, level 2 = suspicious:
+  //    a young repository whose low-fork stars also came in a 3-day burst, or whose
+  //    owner has 3+ young low-fork repositories. Old organisations' read-only mirrors
+  //    (symfony/*) also have few forks, so level 2 only applies to the last 2 years.
+  const lowFork = (row) => row[3] * 1000 < 10 * row[2];
+  const young = (row) => snapDay - dayOf(row[8]) <= 730;
+  const ownerLow = {};
+  for (const row of snap.rows) if (lowFork(row) && young(row)) { const o = row[1].split('/')[0]; ownerLow[o] = (ownerLow[o] || 0) + 1; }
+  function starCheck(row, r) {
+    if (!lowFork(row)) return [0, ''];
+    if (!young(row)) return [1, 'lowfork'];
+    if (ownerLow[row[1].split('/')[0]] >= 3) return [2, 'cluster'];
+    if (r) {
+      let tot = 0, best = 0;
+      for (const n of r.c) tot += n;
+      for (let i = 0; i + 3 <= r.c.length; i++) best = Math.max(best, r.c[i] + r.c[i + 1] + r.c[i + 2]);
+      if (tot >= 500 && best >= 0.8 * tot) return [2, 'burst'];
+    }
+    return [1, 'lowfork'];
+  }
+
+  // 4. Lists for the app. Level-2 repositories are left out of the lists; `hidden`
+  //    says which ones would have made the top, so the app can offer to show them.
   const scored = [];
   for (const row of snap.rows) {
     const r = repos[String(row[0])];
@@ -162,29 +186,34 @@ async function main() {
       const { g, exact } = windowGain(r, P);
       return { g, exact, score: g / Math.max(row[2] - g, 500) };
     });
-    scored.push({ row, per });
+    scored.push({ row, per, check: starCheck(row, r) });
   }
   const used = new Map();
-  const pick = (arr) => arr.slice(0, TOP).map(({ row }) => { if (!used.has(row[0])) used.set(row[0], used.size); return used.get(row[0]); });
+  const idx = ({ row }) => { if (!used.has(row[0])) used.set(row[0], used.size); return used.get(row[0]); };
+  const pick = (arr) => ({
+    ids: arr.filter((x) => x.check[0] < 2).slice(0, TOP).map(idx),
+    hidden: arr.slice(0, TOP).filter((x) => x.check[0] === 2).map(idx)
+  });
   const lists = {};
   PERIODS.forEach((P, i) => {
     const has = scored.filter((x) => x.per[i].g > 0);
-    lists[P] = {
-      many: pick([...has].sort((a, b) => b.per[i].g - a.per[i].g || b.row[2] - a.row[2])),
-      fast: pick([...has].sort((a, b) => b.per[i].score - a.per[i].score || b.per[i].g - a.per[i].g))
-    };
+    const many = pick([...has].sort((a, b) => b.per[i].g - a.per[i].g || b.row[2] - a.row[2]));
+    const fast = pick([...has].sort((a, b) => b.per[i].score - a.per[i].score || b.per[i].g - a.per[i].g));
+    lists[P] = { many: many.ids, fast: fast.ids, hidden: { many: many.hidden, fast: fast.hidden } };
   });
-  lists.all = pick([...scored].sort((a, b) => b.row[2] - a.row[2]));
+  const all = pick([...scored].sort((a, b) => b.row[2] - a.row[2]));
+  lists.all = all.ids;
+  lists.hidden = { all: all.hidden };
   const byId = new Map(scored.map((x) => [x.row[0], x]));
   const out = {
     date: snap.date,
     asOf: isoOf(snapDay - 1),
     coverage: { done: snap.rows.length - pending, total: snap.rows.length },
     periods: PERIODS,
-    fields: ['full_name', 'stars', 'forks', 'description', 'language', 'license', 'pushed_at', 'created_at', 'archived', 'gains', 'exact'],
+    fields: ['full_name', 'stars', 'forks', 'description', 'language', 'license', 'pushed_at', 'created_at', 'archived', 'gains', 'exact', 'star_check'],
     repos: [...used.keys()].map((id) => {
-      const { row, per } = byId.get(id);
-      return [row[1], row[2], row[3], row[4], row[5], row[6], row[7], row[8], row[9], per.map((p) => p.g), per.map((p) => (p.exact ? 1 : 0))];
+      const { row, per, check } = byId.get(id);
+      return [row[1], row[2], row[3], row[4], row[5], row[6], row[7], row[8], row[9], per.map((p) => p.g), per.map((p) => (p.exact ? 1 : 0)), check];
     }),
     lists
   };
