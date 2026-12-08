@@ -26,6 +26,8 @@ const OLLAMA = process.env.OLLAMA || 'http://127.0.0.1:11434';
 const APPLY_ONLY = process.argv.includes('--apply');
 
 const HANGUL = /[가-힣]/;
+// Drop a heading line the model sometimes adds, such as "프로젝트 설명:".
+const tidy = (t) => t.replace(/^[^\n]{0,30}[:：]\s*\n+/, '').trim();
 const readGz = async (p) => JSON.parse(gunzipSync(await readFile(p)));
 
 const PROMPT = (d) =>
@@ -48,7 +50,7 @@ async function translate(d) {
     })
   });
   if (!res.ok) throw new Error(`ollama ${res.status}`);
-  const t = String((await res.json()).message?.content || '').trim().replace(/^["'“”]+|["'“”]+$/g, '').trim();
+  const t = tidy(String((await res.json()).message?.content || '').trim().replace(/^["'“”]+|["'“”]+$/g, '').trim());
   // Reject output that is empty, not Korean, or runs far longer than the source.
   if (!t || !HANGUL.test(t) || t.length > d.length * 2 + 80) return null;
   return t;
@@ -64,7 +66,7 @@ function apply(data, cache) {
   for (const row of data.repos) {
     const d = row[di] || '';
     const c = cache[row[0]];
-    row[ki] = c && c.s === d ? c.t : null;
+    row[ki] = c && c.s === d ? tidy(c.t) : null;
     if (row[ki]) n++;
   }
   return n;
@@ -73,6 +75,7 @@ function apply(data, cache) {
 async function main() {
   const data = await readGz(TRENDING);
   const cache = existsSync(KO_IN) ? await readGz(KO_IN) : {};
+  for (const c of Object.values(cache)) if (c && c.t) c.t = tidy(c.t);
   const di = data.fields.indexOf('description');
 
   if (!APPLY_ONLY) {
