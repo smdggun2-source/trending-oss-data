@@ -30,6 +30,10 @@ jobs:
       - name: Start the model
         run: |
           curl -fsSL https://ollama.com/install.sh | sh
+          # The installer does not always leave the server running.
+          curl -s http://127.0.0.1:11434 >/dev/null || (nohup ollama serve >/tmp/ollama.log 2>&1 &)
+          for i in $(seq 60); do curl -s http://127.0.0.1:11434 >/dev/null && break; sleep 2; done
+          curl -sf http://127.0.0.1:11434 >/dev/null || { cat /tmp/ollama.log; exit 1; }
           ollama pull gemma3n:e4b
       - name: Translate new descriptions
         env:

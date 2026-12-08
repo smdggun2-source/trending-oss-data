@@ -84,12 +84,15 @@ async function main() {
       return cache[r[0]]?.s !== d;
     });
     console.log(`${todo.length} descriptions to translate with ${MODEL}`);
-    let done = 0, failed = 0;
+    let done = 0, failed = 0, errors = 0;
     for (const r of todo) {
       if (Date.now() - t0 > MAX_MS) break;
       const d = r[di];
       let t = null;
-      try { t = await translate(d); } catch (e) { console.log(`  ${r[0]}: ${e.message}`); }
+      try { t = await translate(d); errors = 0; } catch (e) {
+        console.log(`  ${r[0]}: ${e.message}`);
+        if (++errors >= 5) { console.log('the model is not answering; stopping'); break; }
+      }
       if (t) { cache[r[0]] = { s: d, t }; done++; } else failed++;
     }
     const left = todo.length - done - failed;
