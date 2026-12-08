@@ -49,6 +49,10 @@ jobs:
           gh release upload latest out/snapshot-latest.json.gz --clobber
           echo "published $FILE ($(du -h "$FILE" | cut -f1))" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Fold the new snapshot into the gains
+        if: env.MIN_STARS == '500'
+        run: gh workflow run trending.yml
+
       - name: Test run summary
         if: env.MIN_STARS != '500'
         run: echo "test run with MIN_STARS=$MIN_STARS, not published" >> "$GITHUB_STEP_SUMMARY"

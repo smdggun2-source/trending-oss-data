@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: write   # releases
+  actions: write    # start the next run / a missed daily snapshot
 
 concurrency:
   group: trending
@@ -52,3 +53,18 @@ jobs:
             echo "round $round done, waiting ${wait}s for the API allowance to reset"
             [ $wait -gt 0 ] && sleep $wait
           done
+
+      # GitHub sometimes skips scheduled runs. Keep things moving ourselves:
+      # continue the backfill, and start today's snapshot if its schedule was missed.
+      - name: Start follow-up runs
+        if: always()
+        run: |
+          if [ -f out/pending.txt ] && [ "$(cat out/pending.txt)" != 0 ]; then
+            gh workflow run trending.yml && echo "backfill continues in a new run"
+          fi
+          today=$(date -u +%F)
+          snap=$(node -e "console.log(JSON.parse(require('zlib').gunzipSync(require('fs').readFileSync('in/snapshot-latest.json.gz'))).date)" || echo none)
+          busy=$(gh run list --workflow daily-snapshot.yml --json status -q '[.[] | select(.status != "completed")] | length')
+          if [ "$snap" != "$today" ] && [ "$(date -u +%H)" -ge 2 ] && [ "$busy" = 0 ]; then
+            gh workflow run daily-snapshot.yml && echo "started missed snapshot for $today"
+          fi
