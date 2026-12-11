@@ -69,53 +69,75 @@ async function translate(d) {
 }
 
 // ---------- categories ----------
+// Step 1: one broad field per repository, in English (the small model is far
+// steadier in English). Step 2: merge close names. Step 3: Korean group names.
+const LABEL_V = 2;
 const LABEL_PROMPT = (name, d, lang) =>
-  'Read this software project. In what field or for what job would people use it?\n' +
-  'Answer with ONE short Korean noun phrase (2 to 8 Korean letters), like the name of a shelf in a store.\n' +
-  'Name the field, not the project. Easy everyday words. No sentence, no quotes, nothing else.\n\n' +
+  'Read this software project. What broad field is it used in?\n' +
+  'Answer with 1 or 2 English words naming the field, as general as you can. Lowercase. No sentence, no punctuation, nothing else.\n\n' +
   `Project: ${name}\nLanguage: ${lang || 'unknown'}\nDescription: ${d.slice(0, 500)}`;
 
 const GROUP_PROMPT = (counts) =>
   'Below are field names given to software projects, each with how many projects got it.\n' +
-  'Merge names that mean the same thing or are very close into at most 8 groups.\n' +
-  'Give every group a short, easy Korean name of 2 to 8 letters. Use only what the names below show; do not invent new fields.\n' +
-  'Every name below must go into exactly one group.\n' +
+  'Put names that mean the same thing or are very close into one group. Keep different fields apart.\n' +
+  'Every name below must go into exactly one group. Name each group with 1 or 2 English words taken from its biggest member.\n' +
   'Reply with JSON only, in this form: {"group name": ["field name", "field name"]}\n\n' +
   counts.map(([k, n]) => `${k} (${n})`).join('\n');
+
+const KO_NAME_PROMPT = (g, members) =>
+  `Give a short, easy Korean name (2 to 8 letters) for this group of software projects: "${g}" (it covers: ${members.slice(0, 8).join(', ')}).\n` +
+  'Keep well-known short words such as AI as they are. Reply with the Korean name only, no romanization, no notes.';
 
 const MAX_GROUPS = 8;
 const MIN_SIZE = 3;      // smaller groups go into 기타
 const OTHER = '기타';
 
 function cleanLabel(t) {
-  t = t.split('\n')[0].replace(/^["'“”\[\(]+|["'“”\]\)\.]+$/g, '').replace(/^(분야|용도|답)\s*[:：]\s*/, '').trim();
-  if (!t || !HANGUL.test(t) || t.length > 14) return null;
+  t = t.split('\n')[0].replace(/\(.*$/, '').replace(/[^a-zA-Z0-9 &/+-]/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+  if (!t || t.length > 30 || t.split(' ').length > 3) return null;
+  return t;
+}
+function cleanKo(t) {
+  t = t.split('\n')[0].replace(/\(.*$/, '').replace(/^["'“”\[]+|["'“”\]\.]+$/g, '').trim();
+  if (!t || !HANGUL.test(t) || t.length > 12) return null;
   return t;
 }
 
-// Make groups from the labels of the listed repositories.
-async function makeGroups(labelsOfListed) {
+// Make groups from the labels of the listed repositories: { label: Korean group name }.
+async function makeGroups(labelsOfListed, oldKo) {
   const counts = new Map();
   for (const k of labelsOfListed) if (k) counts.set(k, (counts.get(k) || 0) + 1);
   const sorted = [...counts].sort((a, b) => b[1] - a[1]);
-  let groups = {};
+  const groupOf = {};
   try {
-    const raw = await ask(GROUP_PROMPT(sorted), 2500);
+    const raw = await ask(GROUP_PROMPT(sorted), 3000);
     const j = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1));
     for (const [g, names] of Object.entries(j)) {
       const gn = cleanLabel(g);
       if (!gn || !Array.isArray(names)) continue;
-      for (const n of names) if (counts.has(n) && !groups[n]) groups[n] = gn;
+      for (const n of names) if (counts.has(n) && !groupOf[n]) groupOf[n] = gn;
     }
   } catch (e) { console.log(`grouping failed (${e.message}); using the field names as they are`); }
-  for (const [k] of sorted) if (!groups[k]) groups[k] = k;   // names the model left out keep their own group
+  for (const [k] of sorted) if (!groupOf[k]) groupOf[k] = k;   // names the model left out keep their own group
   // Keep the biggest groups; small ones go into 기타.
-  const size = new Map();
-  for (const [k, n] of sorted) size.set(groups[k], (size.get(groups[k]) || 0) + n);
-  const keep = new Set([...size].filter(([g, n]) => g !== OTHER && n >= MIN_SIZE).sort((a, b) => b[1] - a[1]).slice(0, MAX_GROUPS).map(([g]) => g));
-  for (const k of Object.keys(groups)) if (!keep.has(groups[k])) groups[k] = OTHER;
-  console.log('groups: ' + [...keep].map((g) => `${g} ${size.get(g)}`).join(', '));
-  return groups;
+  const size = new Map(), members = new Map();
+  for (const [k, n] of sorted) {
+    const g = groupOf[k];
+    size.set(g, (size.get(g) || 0) + n);
+    members.set(g, [...(members.get(g) || []), k]);
+  }
+  const keep = [...size].filter(([, n]) => n >= MIN_SIZE).sort((a, b) => b[1] - a[1]).slice(0, MAX_GROUPS).map(([g]) => g);
+  const ko = {};
+  for (const g of keep) {
+    let name = oldKo[g] || null;
+    if (!name) { try { name = cleanKo(await ask(KO_NAME_PROMPT(g, members.get(g)), 20)); } catch { /* below */ } }
+    ko[g] = name || g;
+  }
+  // Two groups may come out with the same Korean name: they become one.
+  const out = {};
+  for (const [k] of sorted) out[k] = keep.includes(groupOf[k]) ? ko[groupOf[k]] : OTHER;
+  console.log('groups: ' + keep.map((g) => `${ko[g]} (${g}) ${size.get(g)}`).join(', ') + `; 기타 ${sorted.reduce((t, [k, n]) => t + (out[k] === OTHER ? n : 0), 0)}`);
+  return { groups: out, ko };
 }
 
 const catOf = (cats, name, d) => {
@@ -150,6 +172,7 @@ async function main() {
   const data = await readGz(TRENDING);
   const cache = existsSync(KO_IN) ? await readGz(KO_IN) : {};
   const cats = existsSync(CAT_IN) ? await readGz(CAT_IN) : { labels: {}, groups: {} };
+  cats.ko = cats.ko || {};
   for (const c of Object.values(cache)) if (c && c.t) c.t = tidy(c.t);
   const di = data.fields.indexOf('description');
 
@@ -185,17 +208,17 @@ async function main() {
 
     // Name the field of each listed repository once, then group the names again.
     const li = data.fields.indexOf('language');
-    const unlabeled = data.repos.filter((r) => (r[di] || '') && cats.labels[r[0]]?.s !== r[di]);
+    const unlabeled = data.repos.filter((r) => (r[di] || '') && (cats.labels[r[0]]?.s !== r[di] || cats.labels[r[0]]?.v !== LABEL_V));
     let labeled = 0, labelLeft = 0;
     for (const r of unlabeled) {
       if (broken || Date.now() - t0 > MAX_MS) { labelLeft++; continue; }
       try {
-        const k = cleanLabel(await ask(LABEL_PROMPT(r[0], r[di], r[li]), 30));
-        if (k) { cats.labels[r[0]] = { s: r[di], k }; labeled++; }
+        const k = cleanLabel(await ask(LABEL_PROMPT(r[0], r[di], r[li]), 12));
+        if (k) { cats.labels[r[0]] = { s: r[di], k, v: LABEL_V }; labeled++; } else delete cats.labels[r[0]];
       } catch (e) { console.log(`  ${r[0]}: ${e.message}`); }
     }
     console.log(`named the field of ${labeled} repositories, left for next run ${labelLeft}`);
-    if (!broken) cats.groups = await makeGroups(data.repos.map((r) => (cats.labels[r[0]]?.s === (r[di] || '') ? cats.labels[r[0]].k : null)));
+    if (!broken) Object.assign(cats, await makeGroups(data.repos.map((r) => (cats.labels[r[0]]?.s === (r[di] || '') && cats.labels[r[0]].v === LABEL_V ? cats.labels[r[0]].k : null)), cats.ko));
     const listedNames = new Set(data.repos.map((r) => r[0]));
     for (const k of Object.keys(cats.labels)) if (!listedNames.has(k)) delete cats.labels[k];
     await writeFile(join(OUT_DIR, 'categories.json.gz'), gzipSync(JSON.stringify(cats)));
