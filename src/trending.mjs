@@ -283,15 +283,19 @@ async function main() {
   const KO_IN = process.env.KO_IN || 'in/translations.json.gz';
   const ko = existsSync(KO_IN) ? JSON.parse(gunzipSync(await readFile(KO_IN))) : {};
   const koOf = (row) => (ko[row[1]] && ko[row[1]].s === (row[4] || '') ? ko[row[1]].t : null);
+  // Categories, also made by translate.mjs from what is on the lists.
+  const CAT_IN = process.env.CAT_IN || 'in/categories.json.gz';
+  const cats = existsSync(CAT_IN) ? JSON.parse(gunzipSync(await readFile(CAT_IN))) : { labels: {}, groups: {} };
+  const catOf = (row) => { const l = cats.labels[row[1]]; return l && l.s === (row[4] || '') && l.k ? (cats.groups[l.k] || '기타') : null; };
   const out = {
     date: snap.date,
     asOf: isoOf(snapDay - 1),
     coverage: { done: snap.rows.length - pending, total: snap.rows.length },
     periods: PERIODS,
-    fields: ['full_name', 'stars', 'forks', 'description', 'language', 'license', 'pushed_at', 'created_at', 'archived', 'gains', 'exact', 'star_check', 'health', 'desc_ko'],
+    fields: ['full_name', 'stars', 'forks', 'description', 'language', 'license', 'pushed_at', 'created_at', 'archived', 'gains', 'exact', 'star_check', 'health', 'desc_ko', 'cat'],
     repos: [...used.keys()].map((id) => {
       const { row, per, check } = byId.get(id);
-      return [row[1], row[2], row[3], row[4], row[5], row[6], row[7], row[8], row[9], per.map((p) => p.g), per.map((p) => (p.exact ? 1 : 0)), check, healthOf(id), koOf(row)];
+      return [row[1], row[2], row[3], row[4], row[5], row[6], row[7], row[8], row[9], per.map((p) => p.g), per.map((p) => (p.exact ? 1 : 0)), check, healthOf(id), koOf(row), catOf(row)];
     }),
     lists
   };

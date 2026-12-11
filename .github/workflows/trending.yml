@@ -40,6 +40,7 @@ jobs:
           for round in 1 2 3 4 5; do
             rm -rf out && gh release download latest -p snapshot-latest.json.gz -D in --clobber
             gh release download state -p translations.json.gz -D in --clobber || echo "no translations yet"
+            gh release download state -p categories.json.gz -D in --clobber || echo "no categories yet"
             node src/trending.mjs | tee -a "$GITHUB_STEP_SUMMARY"
             if [ -f out/history.json.gz ]; then
               gh release view state >/dev/null 2>&1 || gh release create state --title "State" --notes "Per-day star counts used to compute gains. Internal; the app reads trending-latest.json.gz from the latest release."

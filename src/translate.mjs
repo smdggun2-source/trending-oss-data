@@ -9,7 +9,14 @@
 //   node src/translate.mjs            translate what is missing, then patch the app file
 //   node src/translate.mjs --apply    only patch the app file from the cache
 //
-// Env: TRENDING (app file, in), KO_IN (cache, optional), OUT_DIR, MODEL,
+// It also sorts the listed repositories into categories that come from the data
+// itself: the model names, for each repository once, the field it is used in;
+// then one more call merges those names into a few groups. The groups are made
+// again on every run, so they follow whatever is on the lists. Cached in
+// categories.json.gz ({ labels: { full_name: { s, k } }, groups: { label: group } }).
+// trending.mjs and --apply add a cat field (group name or null) to the app file.
+//
+// Env: TRENDING (app file, in), KO_IN (cache, optional), CAT_IN, OUT_DIR, MODEL,
 //      MAX_MINUTES (stop translating after this long; the rest waits for the next run).
 
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
@@ -19,6 +26,7 @@ import { join } from 'node:path';
 
 const TRENDING = process.env.TRENDING || 'in/trending-latest.json.gz';
 const KO_IN = process.env.KO_IN || 'in/translations.json.gz';
+const CAT_IN = process.env.CAT_IN || 'in/categories.json.gz';
 const OUT_DIR = process.env.OUT_DIR || 'out';
 const MODEL = process.env.MODEL || 'gemma3n:e4b';
 const MAX_MS = Number(process.env.MAX_MINUTES || 150) * 60000;
@@ -39,25 +47,91 @@ const PROMPT = (d) =>
   '- Reply with the Korean translation only, no notes or quotes.\n\n' +
   d;
 
-async function translate(d) {
+async function ask(content, num_predict) {
   const res = await fetch(`${OLLAMA}/api/chat`, {
     method: 'POST',
     signal: AbortSignal.timeout(180000),
     body: JSON.stringify({
       model: MODEL, stream: false, think: false,
-      options: { temperature: 0, num_predict: 400 },
-      messages: [{ role: 'user', content: PROMPT(d.slice(0, 600)) }]
+      options: { temperature: 0, num_predict },
+      messages: [{ role: 'user', content }]
     })
   });
   if (!res.ok) throw new Error(`ollama ${res.status}`);
-  const t = tidy(String((await res.json()).message?.content || '').trim().replace(/^["'“”]+|["'“”]+$/g, '').trim());
+  return String((await res.json()).message?.content || '').trim();
+}
+
+async function translate(d) {
+  const t = tidy((await ask(PROMPT(d.slice(0, 600)), 400)).replace(/^["'“”]+|["'“”]+$/g, '').trim());
   // Reject output that is empty, not Korean, or runs far longer than the source.
   if (!t || !HANGUL.test(t) || t.length > d.length * 2 + 80) return null;
   return t;
 }
 
-// Add desc_ko to the app file from the cache.
-function apply(data, cache) {
+// ---------- categories ----------
+const LABEL_PROMPT = (name, d, lang) =>
+  'Read this software project. In what field or for what job would people use it?\n' +
+  'Answer with ONE short Korean noun phrase (2 to 8 Korean letters), like the name of a shelf in a store.\n' +
+  'Name the field, not the project. Easy everyday words. No sentence, no quotes, nothing else.\n\n' +
+  `Project: ${name}\nLanguage: ${lang || 'unknown'}\nDescription: ${d.slice(0, 500)}`;
+
+const GROUP_PROMPT = (counts) =>
+  'Below are field names given to software projects, each with how many projects got it.\n' +
+  'Merge names that mean the same thing or are very close into at most 8 groups.\n' +
+  'Give every group a short, easy Korean name of 2 to 8 letters. Use only what the names below show; do not invent new fields.\n' +
+  'Every name below must go into exactly one group.\n' +
+  'Reply with JSON only, in this form: {"group name": ["field name", "field name"]}\n\n' +
+  counts.map(([k, n]) => `${k} (${n})`).join('\n');
+
+const MAX_GROUPS = 8;
+const MIN_SIZE = 3;      // smaller groups go into 기타
+const OTHER = '기타';
+
+function cleanLabel(t) {
+  t = t.split('\n')[0].replace(/^["'“”\[\(]+|["'“”\]\)\.]+$/g, '').replace(/^(분야|용도|답)\s*[:：]\s*/, '').trim();
+  if (!t || !HANGUL.test(t) || t.length > 14) return null;
+  return t;
+}
+
+// Make groups from the labels of the listed repositories.
+async function makeGroups(labelsOfListed) {
+  const counts = new Map();
+  for (const k of labelsOfListed) if (k) counts.set(k, (counts.get(k) || 0) + 1);
+  const sorted = [...counts].sort((a, b) => b[1] - a[1]);
+  let groups = {};
+  try {
+    const raw = await ask(GROUP_PROMPT(sorted), 2500);
+    const j = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1));
+    for (const [g, names] of Object.entries(j)) {
+      const gn = cleanLabel(g);
+      if (!gn || !Array.isArray(names)) continue;
+      for (const n of names) if (counts.has(n) && !groups[n]) groups[n] = gn;
+    }
+  } catch (e) { console.log(`grouping failed (${e.message}); using the field names as they are`); }
+  for (const [k] of sorted) if (!groups[k]) groups[k] = k;   // names the model left out keep their own group
+  // Keep the biggest groups; small ones go into 기타.
+  const size = new Map();
+  for (const [k, n] of sorted) size.set(groups[k], (size.get(groups[k]) || 0) + n);
+  const keep = new Set([...size].filter(([g, n]) => g !== OTHER && n >= MIN_SIZE).sort((a, b) => b[1] - a[1]).slice(0, MAX_GROUPS).map(([g]) => g));
+  for (const k of Object.keys(groups)) if (!keep.has(groups[k])) groups[k] = OTHER;
+  console.log('groups: ' + [...keep].map((g) => `${g} ${size.get(g)}`).join(', '));
+  return groups;
+}
+
+const catOf = (cats, name, d) => {
+  const l = cats.labels[name];
+  return l && l.s === (d || '') && l.k ? (cats.groups[l.k] || OTHER) : null;
+};
+
+// Add desc_ko and cat to the app file from the caches.
+function apply(data, cache, cats) {
+  let ci = data.fields.indexOf('cat');
+  if (ci < 0) { ci = data.fields.length; data.fields.push('cat'); }
+  for (const row of data.repos) row[ci] = catOf(cats, row[0], row[data.fields.indexOf('description')]);
+  return applyKo(data, cache);
+}
+
+function applyKo(data, cache) {
   const f = data.fields;
   const di = f.indexOf('description');
   let ki = f.indexOf('desc_ko');
@@ -75,6 +149,7 @@ function apply(data, cache) {
 async function main() {
   const data = await readGz(TRENDING);
   const cache = existsSync(KO_IN) ? await readGz(KO_IN) : {};
+  const cats = existsSync(CAT_IN) ? await readGz(CAT_IN) : { labels: {}, groups: {} };
   for (const c of Object.values(cache)) if (c && c.t) c.t = tidy(c.t);
   const di = data.fields.indexOf('description');
 
@@ -107,10 +182,27 @@ async function main() {
     for (const k of Object.keys(cache)) if (today - (Date.parse(cache[k].u) || today) > 30 * 86400000) delete cache[k];
     await mkdir(OUT_DIR, { recursive: true });
     await writeFile(join(OUT_DIR, 'translations.json.gz'), gzipSync(JSON.stringify(cache)));
-    await writeFile(join(OUT_DIR, 'translate-left.txt'), String(left));
+
+    // Name the field of each listed repository once, then group the names again.
+    const li = data.fields.indexOf('language');
+    const unlabeled = data.repos.filter((r) => (r[di] || '') && cats.labels[r[0]]?.s !== r[di]);
+    let labeled = 0, labelLeft = 0;
+    for (const r of unlabeled) {
+      if (broken || Date.now() - t0 > MAX_MS) { labelLeft++; continue; }
+      try {
+        const k = cleanLabel(await ask(LABEL_PROMPT(r[0], r[di], r[li]), 30));
+        if (k) { cats.labels[r[0]] = { s: r[di], k }; labeled++; }
+      } catch (e) { console.log(`  ${r[0]}: ${e.message}`); }
+    }
+    console.log(`named the field of ${labeled} repositories, left for next run ${labelLeft}`);
+    if (!broken) cats.groups = await makeGroups(data.repos.map((r) => (cats.labels[r[0]]?.s === (r[di] || '') ? cats.labels[r[0]].k : null)));
+    const listedNames = new Set(data.repos.map((r) => r[0]));
+    for (const k of Object.keys(cats.labels)) if (!listedNames.has(k)) delete cats.labels[k];
+    await writeFile(join(OUT_DIR, 'categories.json.gz'), gzipSync(JSON.stringify(cats)));
+    await writeFile(join(OUT_DIR, 'translate-left.txt'), String(left + labelLeft));
   }
 
-  const n = apply(data, cache);
+  const n = apply(data, cache, cats);
   await mkdir(OUT_DIR, { recursive: true });
   await writeFile(join(OUT_DIR, 'trending-latest.json.gz'), gzipSync(JSON.stringify(data)));
   console.log(`app file: ${n} of ${data.repos.length} descriptions in Korean`);

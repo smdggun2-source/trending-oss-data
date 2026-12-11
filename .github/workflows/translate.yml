@@ -1,6 +1,6 @@
 name: translate
 
-# Korean descriptions for the app. A small open model (Ollama on the runner's
+# Korean descriptions and categories for the app. A small open model (Ollama on the runner's
 # CPU) translates each listed description once; the cache lives in the state
 # release, and trending.yml copies it into every app file it publishes.
 on:
@@ -42,10 +42,12 @@ jobs:
           mkdir -p in
           gh release download latest -p trending-latest.json.gz -D in --clobber
           gh release download state -p translations.json.gz -D in --clobber || echo "no translations yet"
+          gh release download state -p categories.json.gz -D in --clobber || echo "no categories yet"
           node src/translate.mjs | tee -a "$GITHUB_STEP_SUMMARY"
-          gh release upload state out/translations.json.gz --clobber
+          gh release upload state out/translations.json.gz out/categories.json.gz --clobber
           # The app file may have been replaced while we worked: patch the newest one.
           cp out/translations.json.gz in/translations.json.gz
+          cp out/categories.json.gz in/categories.json.gz
           gh release download latest -p trending-latest.json.gz -D in --clobber
           node src/translate.mjs --apply
           gh release upload latest out/trending-latest.json.gz --clobber
