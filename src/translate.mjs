@@ -77,16 +77,31 @@ const LABEL_PROMPT = (name, d, lang) =>
   'Answer with 1 or 2 English words naming the field, as general as you can. Lowercase. No sentence, no punctuation, nothing else.\n\n' +
   `Project: ${name}\nLanguage: ${lang || 'unknown'}\nDescription: ${d.slice(0, 500)}`;
 
-const GROUP_PROMPT = (counts) =>
-  'Below are field names given to software projects, each with how many projects got it.\n' +
-  'Put names that mean the same thing or are very close into one group. Keep different fields apart.\n' +
-  'Every name below must go into exactly one group. Name each group with 1 or 2 English words taken from its biggest member.\n' +
-  'Reply with JSON only, in this form: {"group name": ["field name", "field name"]}\n\n' +
-  counts.map(([k, n]) => `${k} (${n})`).join('\n');
+// The model's field names vary in wording ("game development", "gaming"), so
+// common wordings get one plain Korean name here. This only names fields; which
+// groups appear still depends on what is on the lists that day.
+const FIELD_NAMES = [
+  [/artificial intelligence|\bai\b|machine learning|natural language|speech recognition|\bllm/, 'AI'],
+  [/secur|privacy|hacking/, '보안'],
+  [/game|gaming/, '게임'],
+  [/financ|trading|crypto|blockchain/, '금융'],
+  [/educat|learning|teaching/, '교육'],
+  [/mobile|android|\bios\b/, '모바일 앱'],
+  [/social/, '소셜 미디어'],
+  [/video|audio|media|stream|image|photo|graphic|television|music/, '사진·영상'],
+  [/design|user interface|\bui\b|\bart\b/, '디자인'],
+  [/web/, '웹'],
+  [/operating system|system software|virtuali|hardware|embedded|computer systems|system maintenance/, '운영체제·시스템'],
+  [/cloud|network|telecom|internet|remote access|devops|server/, '네트워크·서버'],
+  [/document|text processing|\bfile|knowledge|information management|productivity|office/, '문서·업무'],
+  [/automation|robot/, '자동화'],
+  [/software|programming|computer science|information technology|testing|development|developer|coding/, '개발 도구']
+];
+const fieldName = (label) => (FIELD_NAMES.find(([re]) => re.test(label)) || [])[1] || null;
 
-const KO_NAME_PROMPT = (g, members) =>
-  `Give a short, easy Korean name (2 to 8 letters) for this group of software projects: "${g}" (it covers: ${members.slice(0, 8).join(', ')}).\n` +
-  'Keep well-known short words such as AI as they are. Reply with the Korean name only, no romanization, no notes.';
+const KO_NAME_PROMPT = (label) =>
+  `Translate this software field name into the common, easy Korean word for it: "${label}".\n` +
+  'Reply with the Korean word only (2 to 8 letters). No romanization, no notes.';
 
 const MAX_GROUPS = 8;
 const MIN_SIZE = 3;      // smaller groups go into 기타
@@ -107,37 +122,23 @@ function cleanKo(t) {
 async function makeGroups(labelsOfListed, oldKo) {
   const counts = new Map();
   for (const k of labelsOfListed) if (k) counts.set(k, (counts.get(k) || 0) + 1);
-  const sorted = [...counts].sort((a, b) => b[1] - a[1]);
-  const groupOf = {};
-  try {
-    const raw = await ask(GROUP_PROMPT(sorted), 3000);
-    const j = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1));
-    for (const [g, names] of Object.entries(j)) {
-      const gn = cleanLabel(g);
-      if (!gn || !Array.isArray(names)) continue;
-      for (const n of names) if (counts.has(n) && !groupOf[n]) groupOf[n] = gn;
-    }
-  } catch (e) { console.log(`grouping failed (${e.message}); using the field names as they are`); }
-  for (const [k] of sorted) if (!groupOf[k]) groupOf[k] = k;   // names the model left out keep their own group
-  // Keep the biggest groups; small ones go into 기타.
-  const size = new Map(), members = new Map();
-  for (const [k, n] of sorted) {
-    const g = groupOf[k];
-    size.set(g, (size.get(g) || 0) + n);
-    members.set(g, [...(members.get(g) || []), k]);
-  }
-  const keep = [...size].filter(([, n]) => n >= MIN_SIZE).sort((a, b) => b[1] - a[1]).slice(0, MAX_GROUPS).map(([g]) => g);
   const ko = {};
-  for (const g of keep) {
-    let name = oldKo[g] || null;
-    if (!name) { try { name = cleanKo(await ask(KO_NAME_PROMPT(g, members.get(g)), 20)); } catch { /* below */ } }
-    ko[g] = name || g;
+  const nameOf = (k) => fieldName(k) || ko[k] || oldKo[k] || null;
+  // Fields with no fixed name are named by the model only when they are big enough to show.
+  for (const [k, n] of counts) {
+    if (fieldName(k) || n < MIN_SIZE) continue;
+    let name = oldKo[k] || null;
+    if (!name) { try { name = cleanKo(await ask(KO_NAME_PROMPT(k), 20)); } catch { /* below */ } }
+    if (name) ko[k] = name;
   }
-  // Two groups may come out with the same Korean name: they become one.
-  const out = {};
-  for (const [k] of sorted) out[k] = keep.includes(groupOf[k]) ? ko[groupOf[k]] : OTHER;
-  console.log('groups: ' + keep.map((g) => `${ko[g]} (${g}) ${size.get(g)}`).join(', ') + `; 기타 ${sorted.reduce((t, [k, n]) => t + (out[k] === OTHER ? n : 0), 0)}`);
-  return { groups: out, ko };
+  const size = new Map();
+  for (const [k, n] of counts) { const g = nameOf(k); if (g) size.set(g, (size.get(g) || 0) + n); }
+  const keep = new Set([...size].filter(([, n]) => n >= MIN_SIZE).sort((a, b) => b[1] - a[1]).slice(0, MAX_GROUPS).map(([g]) => g));
+  const groups = {};
+  let other = 0;
+  for (const [k, n] of counts) { const g = nameOf(k); groups[k] = g && keep.has(g) ? g : OTHER; if (groups[k] === OTHER) other += n; }
+  console.log('groups: ' + [...keep].map((g) => `${g} ${size.get(g)}`).join(', ') + `; 기타 ${other}`);
+  return { groups, ko };
 }
 
 const catOf = (cats, name, d) => {
