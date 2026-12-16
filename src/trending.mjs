@@ -106,9 +106,10 @@ function windowGain(r, P) {
   let g = 0;
   for (let i = r.c.length - n; i < r.c.length; i++) g += r.c[i];
   const exact = n === P || r.f === 1;
-  // An estimate can never be more than all the stars the repository has.
-  if (!exact && n > 0) g = Math.min(Math.round(g * P / n), r.s);
-  return { g: Math.max(0, g), exact };
+  if (!exact && n > 0) g = Math.round(g * P / n);
+  // A gain can never be more than all the stars the repository has now (the
+  // day counts include stars that were later taken back).
+  return { g: Math.max(0, Math.min(g, r.s)), exact };
 }
 
 async function main() {
