@@ -107,6 +107,12 @@ async function main() {
       q = hi === lo ? `stars:${lo}` : `stars:${lo}..${hi}`;
       first = await search(q, 1);
     }
+    // Past the top: if what is left fits in one query, take it and stop, even
+    // when the running count drifted (stars change while we collect).
+    if (first.total_count === 0) {
+      const rest = await search(`stars:>=${lo}`, 1);
+      if (rest.total_count <= CAP) { await drain(`stars:>=${lo}`, rest); console.log(`  stars:>=${lo}: ${rest.total_count} (last slice)`); break; }
+    }
     if (first.total_count > CAP) await drainByYear(lo);
     else await drain(q, first);
     collected += first.total_count;

@@ -52,9 +52,12 @@ async function get(url) {
     const res = await fetch(url, {
       headers: { Authorization: `Bearer ${TOKEN}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'trending-oss-data' }
     });
-    const remaining = Number(res.headers.get('x-ratelimit-remaining'));
+    // A missing header must not read as 0 (that would stop the run at once).
+    const rh = res.headers.get('x-ratelimit-remaining');
+    const remaining = rh === null ? Infinity : Number(rh);
     if (res.ok) {
-      if (remaining < 600) outOfBudget = true; // leave some for health checks and publishing
+      // Leave enough for the health checks of every listed repository (up to ~700) and publishing.
+      if (remaining < 900) outOfBudget = true;
       const next = /<([^>]+)>;\s*rel="next"/.exec(res.headers.get('link') || '')?.[1] || null;
       return { status: res.status, data: await res.json(), next };
     }
@@ -103,7 +106,8 @@ function windowGain(r, P) {
   let g = 0;
   for (let i = r.c.length - n; i < r.c.length; i++) g += r.c[i];
   const exact = n === P || r.f === 1;
-  if (!exact && n > 0) g = Math.round(g * P / n);
+  // An estimate can never be more than all the stars the repository has.
+  if (!exact && n > 0) g = Math.min(Math.round(g * P / n), r.s);
   return { g: Math.max(0, g), exact };
 }
 
@@ -170,10 +174,12 @@ async function main() {
     const per1k = Math.round(row[3] * 1000 / Math.max(row[2], 1));
     let tot = 0, best = 0;
     if (r) {
-      for (const n of r.c) tot += n;
-      for (let i = 0; i + 3 <= r.c.length; i++) best = Math.max(best, r.c[i] + r.c[i + 1] + r.c[i + 2]);
+      // Days with lost stars count as 0, so the share stays between 0 and 100.
+      const c = r.c.map((n) => Math.max(0, n));
+      for (const n of c) tot += n;
+      for (let i = 0; i < c.length; i++) best = Math.max(best, c[i] + (c[i + 1] || 0) + (c[i + 2] || 0));
     }
-    const burst = tot >= 500 ? Math.round(100 * best / tot) : 0;
+    const burst = tot >= 500 ? Math.min(100, Math.round(100 * best / tot)) : 0;
     const siblings = young(row) && lowFork(row) ? (ownerLow[row[1].split('/')[0]] || 1) - 1 : 0;
     let level = 0;
     if (lowFork(row)) level = young(row) && (burst >= 80 || siblings >= 2) ? 2 : 1;
@@ -244,7 +250,7 @@ async function main() {
   //    repository's published security advisories (total, without a patched version).
   state.health ??= {};
   const listed = [...used.keys()];
-  const stale = listed.filter((id) => state.health[id]?.d !== snapDay);
+  const stale = listed.filter((id) => state.health[id]?.d !== snapDay || state.health[id]?.retry);
   const since30 = new Date((snapDay - 30) * DAY).toISOString();
   const headers = { Authorization: `Bearer ${TOKEN}`, 'User-Agent': 'trending-oss-data', Accept: 'application/vnd.github+json' };
   for (let i = 0; i < stale.length; i += 20) {
@@ -262,15 +268,18 @@ async function main() {
     for (const [k, id] of batch.entries()) {
       const r = data[`r${k}`];
       if (!r) continue;
-      let adv = null;
+      let adv = null, retry = 0;
       try {
         const res = await fetch(`https://api.github.com/repos/${byId.get(id).row[1]}/security-advisories?state=published&per_page=100`, { headers });
         if (res.ok) {
           const list = (await res.json()).filter((a) => !a.withdrawn_at);
-          adv = [list.length, list.filter((a) => (a.vulnerabilities || []).some((v) => !v.patched_versions)).length];
-        }
-      } catch { /* leave adv unknown */ }
-      state.health[id] = { d: snapDay, c30: r.defaultBranchRef?.target?.history?.totalCount ?? null, arch: r.isArchived ? 1 : 0, tag: r.latestRelease?.tagName || '', adv };
+          // An advisory with no version list cannot be called fixed.
+          adv = [list.length, list.filter((a) => !(a.vulnerabilities || []).length || a.vulnerabilities.some((v) => !v.patched_versions)).length];
+        } else if (res.status === 403 || res.status === 429 || res.status >= 500) retry = 1; // try again next run
+      } catch { retry = 1; }
+      // Keep yesterday's answer while today's could not be read.
+      if (retry && state.health[id]?.adv) adv = state.health[id].adv;
+      state.health[id] = { d: snapDay, c30: r.defaultBranchRef?.target?.history?.totalCount ?? null, arch: r.isArchived ? 1 : 0, tag: r.latestRelease?.tagName || '', adv, ...(retry ? { retry } : {}) };
     }
   }
   for (const id of Object.keys(state.health)) if (snapDay - state.health[id].d > 30) delete state.health[id];

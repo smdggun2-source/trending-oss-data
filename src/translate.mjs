@@ -210,20 +210,26 @@ async function main() {
     // Name the field of each listed repository once, then group the names again.
     const li = data.fields.indexOf('language');
     const unlabeled = data.repos.filter((r) => (r[di] || '') && (cats.labels[r[0]]?.s !== r[di] || cats.labels[r[0]]?.v !== LABEL_V));
-    let labeled = 0, labelLeft = 0;
+    let labeled = 0, labelLeft = 0, labelErrors = 0;
     for (const r of unlabeled) {
       if (broken || Date.now() - t0 > MAX_MS) { labelLeft++; continue; }
       try {
         const k = cleanLabel(await ask(LABEL_PROMPT(r[0], r[di], r[li]), 12));
-        if (k) { cats.labels[r[0]] = { s: r[di], k, v: LABEL_V }; labeled++; } else delete cats.labels[r[0]];
-      } catch (e) { console.log(`  ${r[0]}: ${e.message}`); }
+        labelErrors = 0;
+        if (k) { cats.labels[r[0]] = { s: r[di], k, v: LABEL_V, u: data.date }; labeled++; } else delete cats.labels[r[0]];
+      } catch (e) {
+        console.log(`  ${r[0]}: ${e.message}`);
+        if (++labelErrors >= 5) { console.log('the model is not answering; stopping'); broken = true; labelLeft++; }
+      }
     }
     console.log(`named the field of ${labeled} repositories, left for next run ${labelLeft}`);
     if (!broken) Object.assign(cats, await makeGroups(data.repos.map((r) => (cats.labels[r[0]]?.s === (r[di] || '') && cats.labels[r[0]].v === LABEL_V ? cats.labels[r[0]].k : null)), cats.ko));
-    const listedNames = new Set(data.repos.map((r) => r[0]));
-    for (const k of Object.keys(cats.labels)) if (!listedNames.has(k)) delete cats.labels[k];
+    // Like translations, forget a field 30 days after its repository left the lists.
+    for (const r of data.repos) if (cats.labels[r[0]]) cats.labels[r[0]].u = data.date;
+    for (const k of Object.keys(cats.labels)) if (today - (Date.parse(cats.labels[k].u) || today) > 30 * 86400000) delete cats.labels[k];
     await writeFile(join(OUT_DIR, 'categories.json.gz'), gzipSync(JSON.stringify(cats)));
-    await writeFile(join(OUT_DIR, 'translate-left.txt'), String(left + labelLeft));
+    // A broken model server should not start run after run: report nothing left.
+    await writeFile(join(OUT_DIR, 'translate-left.txt'), String(broken ? 0 : left + labelLeft));
   }
 
   const n = apply(data, cache, cats);

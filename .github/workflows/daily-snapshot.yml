@@ -39,8 +39,9 @@ jobs:
       - name: Publish to releases
         if: env.MIN_STARS == '500'
         run: |
-          DATE=$(date -u +%F)
-          FILE="out/snapshot-$DATE.json.gz"
+          # The date the run started with (a run can end after midnight UTC).
+          FILE=$(ls out/snapshot-*.json.gz | head -1)
+          DATE=$(basename "$FILE" .json.gz); DATE=${DATE#snapshot-}
           TAG="snapshots-${DATE:0:7}"
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Snapshots ${DATE:0:7}" --notes "Daily snapshots for ${DATE:0:7}."
           gh release upload "$TAG" "$FILE" --clobber
