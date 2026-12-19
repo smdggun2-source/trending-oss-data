@@ -23,7 +23,7 @@ import { existsSync } from 'node:fs';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { readAdvisories, adviseOf } from './advisories.mjs';
+import { readAdvisories, needsCheck, nextHealth } from './advisories.mjs';
 
 const TOKEN = process.env.GITHUB_TOKEN;
 if (!TOKEN) { console.error('GITHUB_TOKEN is not set'); process.exit(1); }
@@ -180,8 +180,8 @@ async function main() {
   let reason = changed ? 'stars' : '';
   if (!reason && LATEST_IN && (!latest || latest.date !== snap.date)) reason = 'stale';
   if (!reason && LATEST_IN && latest.tk !== trKey) reason = 'translations';
-  // Security advisories that could not be read today are tried again (3 times a day at most).
-  if (!reason && Object.values(state.health || {}).some((h) => h.d === snapDay && ((h.retry && (h.tries || 0) < 3) || (h.adv && h.adv.length < 3)))) reason = 'security';
+  // Health facts that could not be read today are tried again (3 times a day at most).
+  if (!reason && Object.values(state.health || {}).some((h) => h.d === snapDay && needsCheck(h, snapDay))) reason = 'security';
   if (!reason) { console.log('nothing changed'); return; }
   if (reason !== 'stars') console.log(`rebuilding the app file (${{ stale: 'the published one is missing or older than the snapshot', translations: 'translations changed', security: 'reading security advisories again' }[reason]})`);
   await writeFile(join(OUT_DIR, 'rebuilt-for.txt'), reason);
@@ -282,8 +282,11 @@ async function main() {
   //    repository's published security advisories (total, without a patched version).
   state.health ??= {};
   const listed = [...used.keys()];
-  // (Also, once, answers saved before the newest-release comparison existed.)
-  const stale = listed.filter((id) => state.health[id]?.d !== snapDay || (state.health[id]?.retry && (state.health[id].tries || 0) < 3) || (state.health[id]?.adv && state.health[id].adv.length < 3));
+  // (Also, at most 3 times, answers saved the old way.) Every failure below is
+  // kept as one to try again; "at" is the day the check really ran, which is not
+  // the snapshot's day when the snapshot is late.
+  const stale = listed.filter((id) => needsCheck(state.health[id], snapDay));
+  const today = Math.floor(Date.now() / DAY);
   const since30 = new Date((snapDay - 30) * DAY).toISOString();
   const headers = { Authorization: `Bearer ${TOKEN}`, 'User-Agent': 'trending-oss-data', Accept: 'application/vnd.github+json' };
   for (let i = 0; i < stale.length; i += 20) {
@@ -297,20 +300,12 @@ async function main() {
     try {
       const res = await fetch('https://api.github.com/graphql', { method: 'POST', body: JSON.stringify({ query }), headers });
       data = (await res.json()).data || {};
-    } catch (e) { console.warn(`  health query failed: ${e.message}`); continue; }
+    } catch (e) { console.warn(`  health query failed: ${e.message}`); }
     for (const [k, id] of batch.entries()) {
-      const r = data[`r${k}`];
-      if (!r) continue;
-      // Every page of advisories; then [all, without a fixed version, hitting the newest release].
-      const tag = r.latestRelease?.tagName || '';
-      const got = await readAdvisories(byId.get(id).row[1], headers);
-      const old = state.health[id];
-      let adv = got.list ? adviseOf(got.list, tag) : null;
-      let ad = got.list ? snapDay : null;            // the day the advisories were read
-      // Could not read them now: keep the last answer with its own date (shown in the app).
-      if (got.retry && old?.adv) { adv = old.adv; ad = old.ad ?? old.d; }
-      const tries = got.retry ? (old?.d === snapDay ? old.tries || 0 : 0) + 1 : 0;
-      state.health[id] = { d: snapDay, c30: r.defaultBranchRef?.target?.history?.totalCount ?? null, arch: r.isArchived ? 1 : 0, tag, adv, ad, ...(got.retry ? { retry: 1, tries } : {}) };
+      const r = data[`r${k}`] || null;
+      // Every page of advisories; then [all, without a fixed version, hitting the newest release, cut short].
+      const got = r ? await readAdvisories(byId.get(id).row[1], headers) : null;
+      state.health[id] = nextHealth(state.health[id], r, got, snapDay, today);
     }
   }
   for (const id of Object.keys(state.health)) if (snapDay - state.health[id].d > 30) delete state.health[id];
@@ -318,8 +313,11 @@ async function main() {
   const healthOf = (id) => {
     const h = state.health[id];
     // [commits in 30 days, archived, newest release, advisories, without a fix, day checked,
-    //  advisories hitting the newest release (null = could not compare), day advisories were read]
-    return h ? [h.c30, h.arch, h.tag, h.adv ? h.adv[0] : null, h.adv ? h.adv[1] : null, isoOf(h.d), h.adv ? h.adv[2] ?? null : null, h.ad != null ? isoOf(h.ad) : null] : null;
+    //  advisories hitting the newest release (null = could not say for sure), day advisories
+    //  were read, 1 when the advisories were too many to read them all]
+    if (!h) return null;
+    const at = h.at !== undefined ? h.at : h.d;
+    return [h.c30, h.arch, h.tag, h.adv ? h.adv[0] : null, h.adv ? h.adv[1] : null, at != null ? isoOf(at) : null, h.adv ? h.adv[2] ?? null : null, h.ad != null ? isoOf(h.ad) : null, h.adv?.[3] ? 1 : 0];
   };
   // Korean descriptions, translated once each by translate.mjs (see there).
   const ko = existsSync(KO_IN) ? JSON.parse(gunzipSync(await readFile(KO_IN))) : {};
