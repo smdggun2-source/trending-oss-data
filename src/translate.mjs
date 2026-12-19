@@ -183,7 +183,7 @@ function applyKo(data, cache) {
   for (const row of data.repos) {
     const d = row[di] || '';
     const c = cache[row[0]];
-    row[ki] = c && c.s === d ? tidy(c.t) : null;
+    row[ki] = c && c.s === d && c.t ? tidy(c.t) : null;   // { s, f } = not usable yet
     if (row[ki]) n++;
   }
   return n;

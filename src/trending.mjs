@@ -340,7 +340,7 @@ async function main() {
   };
   // Korean descriptions, translated once each by translate.mjs (see there).
   const ko = existsSync(KO_IN) ? JSON.parse(gunzipSync(await readFile(KO_IN))) : {};
-  const koOf = (row) => (ko[row[1]] && ko[row[1]].s === (row[4] || '') ? ko[row[1]].t : null);
+  const koOf = (row) => (ko[row[1]] && ko[row[1]].s === (row[4] || '') ? ko[row[1]].t || null : null);
   // Categories, also made by translate.mjs from what is on the lists.
   const cats = existsSync(CAT_IN) ? JSON.parse(gunzipSync(await readFile(CAT_IN))) : { labels: {}, groups: {} };
   const catOf = (row) => { const l = cats.labels[row[1]]; return l && l.s === (row[4] || '') && l.k ? (cats.groups[l.k] || '기타') : null; };
