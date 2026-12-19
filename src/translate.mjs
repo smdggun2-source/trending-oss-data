@@ -4,7 +4,9 @@
 // runner's CPU, so it costs nothing. Translations are cached in
 // translations.json.gz ({ full_name: { s: original, t: korean } }); trending.mjs
 // reads that cache and adds a desc_ko field to the app file. An entry is redone
-// only when the original description changes.
+// only when the original description changes. One whose answers are not usable
+// is kept as { s, f: tries } and tried again, at most 3 times; then the original
+// is kept as it is (t = s), like a description with nothing to translate.
 //
 //   node src/translate.mjs            translate what is missing, then patch the app file
 //   node src/translate.mjs --apply    only patch the app file from the cache
@@ -61,14 +63,25 @@ async function ask(content, num_predict) {
   return String((await res.json()).message?.content || '').trim();
 }
 
+const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
+// Same letters and digits, whatever the punctuation ("A · B" and "A, B").
+const bare = (x) => String(x).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+
+// { t } a usable translation | { same: true } nothing to translate (only names) | null
 async function translate(d) {
-  const t = tidy((await ask(PROMPT(d.slice(0, 600)), 400)).replace(/^["'“”]+|["'“”]+$/g, '').trim());
+  let t = tidy((await ask(PROMPT(d.slice(0, 600)), 400)).replace(/^["'“”]+|["'“”]+$/g, '').trim());
+  // One paragraph in, one paragraph out: after a short source the small model
+  // sometimes goes on with paragraphs it made up.
+  if (!/\n\s*\n/.test(d.trim())) t = t.split(/\n\s*\n/)[0].trim().replace(/^["'“”]+|["'“”]+$/g, '').trim();
+  // The answer is the source again (a list of names): nothing to translate.
+  // Not for Chinese or Japanese text: that is simply left untranslated.
+  if (t && !HANGUL.test(t) && !CJK.test(d) && bare(t) === bare(d)) return { same: true };
   // Reject output that is empty, not Korean, or runs far longer than the source.
   if (!t || !HANGUL.test(t) || t.length > d.length * 2 + 80) {
     console.log(`  not used (${!t ? 'empty' : !HANGUL.test(t) ? 'no Korean' : 'too long'}): ${JSON.stringify(t.slice(0, 200))}`);
     return null;
   }
-  return t;
+  return { t };
 }
 
 // ---------- categories ----------
@@ -190,19 +203,29 @@ async function main() {
       const d = r[di] || '';
       if (!d) return false;
       if (HANGUL.test(d)) { cache[r[0]] = { s: d, t: d }; return false; } // already Korean
-      return cache[r[0]]?.s !== d;
+      return cache[r[0]]?.s !== d || !cache[r[0]].t;   // new, changed, or not usable yet
     });
     console.log(`${todo.length} descriptions to translate with ${MODEL}`);
     let done = 0, failed = 0, errors = 0, broken = false;
     for (const r of todo) {
       if (Date.now() - t0 > MAX_MS) break;
       const d = r[di];
-      let t = null;
-      try { t = await translate(d); errors = 0; } catch (e) {
+      let got = null, answered = false;
+      try { got = await translate(d); answered = true; errors = 0; } catch (e) {
         console.log(`  ${r[0]}: ${e.message}`);
         if (++errors >= 5) { console.log('the model is not answering; stopping'); broken = true; break; }
       }
-      if (t) { cache[r[0]] = { s: d, t }; done++; } else failed++;
+      if (got?.t) { cache[r[0]] = { s: d, t: got.t }; done++; }
+      else if (got?.same) { cache[r[0]] = { s: d, t: d }; done++; console.log(`  ${r[0]}: only names, kept as it is`); }
+      else {
+        failed++;
+        // An answer that was not usable counts as a try (a model that did not answer does not).
+        if (answered) {
+          const f = (cache[r[0]]?.s === d ? cache[r[0]].f || 0 : 0) + 1;
+          cache[r[0]] = f >= 3 ? { s: d, t: d, f } : { s: d, f };
+          if (f >= 3) console.log(`  ${r[0]}: no usable answer 3 times, the original is kept`);
+        }
+      }
     }
     // A broken model server should not start run after run: report nothing left.
     // Failed ones stay "left": they are tried again (see translate-left.txt below).
