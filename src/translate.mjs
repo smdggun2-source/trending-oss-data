@@ -64,7 +64,10 @@ async function ask(content, num_predict) {
 async function translate(d) {
   const t = tidy((await ask(PROMPT(d.slice(0, 600)), 400)).replace(/^["'“”]+|["'“”]+$/g, '').trim());
   // Reject output that is empty, not Korean, or runs far longer than the source.
-  if (!t || !HANGUL.test(t) || t.length > d.length * 2 + 80) return null;
+  if (!t || !HANGUL.test(t) || t.length > d.length * 2 + 80) {
+    console.log(`  not used (${!t ? 'empty' : !HANGUL.test(t) ? 'no Korean' : 'too long'}): ${JSON.stringify(t.slice(0, 200))}`);
+    return null;
+  }
   return t;
 }
 
