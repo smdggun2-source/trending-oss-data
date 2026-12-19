@@ -10,12 +10,13 @@
 //
 // Env: GITHUB_TOKEN (required), MIN_STARS (default 500), OUT_DIR (default out)
 
-import { mkdir, writeFile } from 'node:fs/promises';
-import { gzipSync } from 'node:zlib';
+import { mkdir, writeFile, readFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { gzipSync, gunzipSync } from 'node:zlib';
 import { join } from 'node:path';
 
 const TOKEN = process.env.GITHUB_TOKEN;
-if (!TOKEN) { console.error('GITHUB_TOKEN is not set'); process.exit(1); }
+if (!TOKEN && !process.env.SNAPSHOT_TEST) { console.error('GITHUB_TOKEN is not set'); process.exit(1); }
 const MIN_STARS = Number(process.env.MIN_STARS || 500);
 const OUT_DIR = process.env.OUT_DIR || 'out';
 const CAP = 1000;          // Search API result cap per query
@@ -141,9 +142,7 @@ async function main() {
   };
   // Far fewer than GitHub counted at the start means pages went missing: write
   // nothing, so yesterday's snapshot stays published (the publish step fails).
-  if (out.rows.length < total * 0.97) {
-    throw new Error(`only ${out.rows.length} of ~${total} repositories collected (${incompleteLeft} incomplete pages); not publishing`);
-  }
+  checkSize(out.rows.length, total, await prevCount());
   await mkdir(OUT_DIR, { recursive: true });
   const file = join(OUT_DIR, `snapshot-${date}.json.gz`);
   await writeFile(file, gzipSync(JSON.stringify(out)));
@@ -151,4 +150,20 @@ async function main() {
   console.log(`wrote ${file}: ${out.rows.length} repositories (expected ~${total}), ${searchCalls} search calls, ${mins} min`);
 }
 
-main().catch((e) => { console.error(e); process.exit(1); });
+// Yesterday's count (same star limit), or null when there is none to compare with.
+async function prevCount() {
+  const p = process.env.PREV_SNAPSHOT;
+  if (!p || !existsSync(p)) return null;
+  try { const d = JSON.parse(gunzipSync(await readFile(p))); return d.minStars === MIN_STARS && Array.isArray(d.rows) ? d.rows.length : null; } catch { return null; }
+}
+
+// Nothing, far fewer than GitHub counted at the start, or far fewer than
+// yesterday means pages went missing: write nothing, so yesterday's snapshot
+// stays published (the publish step fails).
+export function checkSize(n, total, prev) {
+  if (!n) throw new Error('no repositories collected; not publishing');
+  if (n < total * 0.97) throw new Error(`only ${n} of ~${total} repositories collected (${incompleteLeft} incomplete pages); not publishing`);
+  if (prev && n < prev * 0.9) throw new Error(`only ${n} repositories, yesterday ${prev}; not publishing`);
+}
+
+if (!process.env.SNAPSHOT_TEST) main().catch((e) => { console.error(e); process.exit(1); });

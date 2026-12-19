@@ -30,16 +30,39 @@ fetch_asset() {
 
 # put_asset <release> <new file> [<the copy it replaces>]
 #   "--clobber" deletes the old file before uploading the new one. So the copy
-#   it replaces is uploaded first as <name>-prev; if the upload then breaks,
-#   fetch_asset continues from that copy next time.
+#   it replaces is uploaded first as <name>-prev (when no copy is given, the one
+#   in the release is downloaded for that); if the upload then breaks, fetch_asset
+#   (and the app) continue from that copy. After the upload the file is downloaded
+#   again and checked (same bytes, a whole gzip file); when that fails twice, the
+#   old copy is put back under its own name and the step fails.
 put_asset() {
-  local rel=$1 file=$2 old=${3:-} name prevdir
+  local rel=$1 file=$2 old=${3:-} name prev tmp try
   name=$(basename "$file")
-  if [ -n "$old" ] && [ -f "$old" ]; then
-    prevdir=$(mktemp -d)
-    cp "$old" "$prevdir/${name%.json.gz}-prev.json.gz"
-    gh release upload "$rel" "$prevdir/${name%.json.gz}-prev.json.gz" --clobber
-    rm -rf "$prevdir"
+  prev="${name%.json.gz}-prev.json.gz"
+  tmp=$(mktemp -d)
+  if [ -z "$old" ] || [ ! -f "$old" ]; then
+    old=""
+    if gh release download "$rel" -p "$name" -D "$tmp/cur" >/dev/null 2>&1 && gzip -t "$tmp/cur/$name" 2>/dev/null; then old="$tmp/cur/$name"; fi
   fi
-  gh release upload "$rel" "$file" --clobber
+  if [ -n "$old" ]; then
+    cp "$old" "$tmp/$prev"
+    gh release upload "$rel" "$tmp/$prev" --clobber || { echo "::error::could not keep a copy of $name; not replacing it"; rm -rf "$tmp"; return 1; }
+  fi
+  for try in 1 2; do
+    if gh release upload "$rel" "$file" --clobber && rm -rf "$tmp/check" \
+      && gh release download "$rel" -p "$name" -D "$tmp/check" >/dev/null 2>&1 \
+      && cmp -s "$file" "$tmp/check/$name" && gzip -t "$tmp/check/$name" 2>/dev/null; then
+      rm -rf "$tmp"
+      return 0
+    fi
+    echo "::warning::upload of $name could not be confirmed (try $try)"
+    sleep 10
+  done
+  if [ -n "$old" ]; then
+    cp "$old" "$tmp/$name"
+    gh release upload "$rel" "$tmp/$name" --clobber && echo "::warning::put the old $name back"
+  fi
+  rm -rf "$tmp"
+  echo "::error::could not upload $name"
+  return 1
 }

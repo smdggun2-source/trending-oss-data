@@ -39,7 +39,11 @@ jobs:
       - name: Collect snapshot
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: node src/snapshot.mjs
+          PREV_SNAPSHOT: prev/snapshot-latest.json.gz
+        run: |
+          # Yesterday's snapshot, to refuse one that is far smaller (pages went missing).
+          gh release download latest -p snapshot-latest.json.gz -D prev --clobber || echo "no previous snapshot to compare with"
+          node src/snapshot.mjs
 
       - name: Publish to releases
         if: env.MIN_STARS == '500'
@@ -49,10 +53,11 @@ jobs:
           DATE=$(basename "$FILE" .json.gz); DATE=${DATE#snapshot-}
           TAG="snapshots-${DATE:0:7}"
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Snapshots ${DATE:0:7}" --notes "Daily snapshots for ${DATE:0:7}."
-          gh release upload "$TAG" "$FILE" --clobber
+          source scripts/assets.sh
+          put_asset "$TAG" "$FILE"
           cp "$FILE" out/snapshot-latest.json.gz
           gh release view latest >/dev/null 2>&1 || gh release create latest --title "Latest snapshot" --notes "Always the most recent daily snapshot."
-          gh release upload latest out/snapshot-latest.json.gz --clobber
+          put_asset latest out/snapshot-latest.json.gz prev/snapshot-latest.json.gz
           echo "published $FILE ($(du -h "$FILE" | cut -f1))" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Fold the new snapshot into the gains

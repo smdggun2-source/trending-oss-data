@@ -152,17 +152,36 @@ async function main() {
   // 2. Backfill what the state has not seen, newest repositories first.
   const waiting = (r) => !repos[String(r[0])] && !state.gone[String(r[0])];
   const queue = snap.rows.filter(waiting).sort((a, b) => b[8].localeCompare(a[8]));
-  let filled = 0;
+  let filled = 0, failed = 0;
+  const inRow = [];
   for (const row of queue) {
     if (outOfBudget) break;
-    const r = await backfill(row[0], row[2], snapDay - 1);
+    // One repository that keeps failing (an error, a network problem) is put
+    // aside until tomorrow and the rest go on; five in a row means GitHub itself
+    // is in trouble, so stop here and keep what was filled so far.
+    let r;
+    try { r = await backfill(row[0], row[2], snapDay - 1); } catch (e) {
+      console.warn(`  ${row[1]}: ${String(e.message).slice(0, 120)}; tried again tomorrow`);
+      state.gone[String(row[0])] = snapDay - 6;
+      failed++; changed = true;
+      inRow.push(String(row[0]));
+      if (inRow.length >= 5) {
+        // Not these repositories but GitHub: they stay waiting, not put aside.
+        for (const id of inRow) delete state.gone[id];
+        failed -= inRow.length;
+        console.warn('  5 repositories failed in a row: GitHub seems to be in trouble, stopping the backfill for now');
+        break;
+      }
+      continue;
+    }
+    inRow.length = 0;
     if (!r) break;
     if (!r.gone) { repos[String(row[0])] = r; filled++; changed = true; }
     else { state.gone[String(row[0])] = snapDay; changed = true; }
     if (filled % 500 === 0 && filled) console.log(`  backfilled ${filled}/${queue.length} (${calls} calls)`);
   }
   const pending = snap.rows.filter(waiting).length;
-  console.log(`backfilled ${filled}, pending ${pending}, ${calls} calls, ${((Date.now() - started) / 60000).toFixed(1)} min`);
+  console.log(`backfilled ${filled}, failed ${failed}, pending ${pending}, ${calls} calls, ${((Date.now() - started) / 60000).toFixed(1)} min`);
   await mkdir(OUT_DIR, { recursive: true });
   // Another round or run only helps when this one got somewhere; otherwise the
   // regular schedule tries again (no run after run that changes nothing).
@@ -329,7 +348,9 @@ async function main() {
     date: snap.date,
     tk: trKey,
     asOf: isoOf(snapDay - 1),
-    coverage: { done: snap.rows.length - pending, total: snap.rows.length },
+    // done: repositories with a star history (on the lists); missing: ones whose
+    // history could not be read (tried again later); the rest are still waiting.
+    coverage: { done: snap.rows.filter((r) => repos[String(r[0])]).length, total: snap.rows.length, missing: snap.rows.filter((r) => !repos[String(r[0])] && state.gone[String(r[0])] !== undefined).length },
     periods: PERIODS,
     fields: ['full_name', 'stars', 'forks', 'description', 'language', 'license', 'pushed_at', 'created_at', 'archived', 'gains', 'exact', 'star_check', 'health', 'desc_ko', 'cat'],
     repos: [...used.keys()].map((id) => {

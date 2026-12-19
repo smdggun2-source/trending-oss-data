@@ -60,9 +60,11 @@ jobs:
             # The trending run puts the new translations into the app file.
             gh workflow run trending.yml && echo "asked trending to rebuild the app file"
           fi
+          touch out/published.ok
       - name: Continue if some are left
         if: always()
         run: |
-          if [ -f out/translate-left.txt ] && [ "$(cat out/translate-left.txt)" != 0 ]; then
+          # Not after a failed upload (the next scheduled run tries again).
+          if [ -f out/published.ok ] && [ -f out/translate-left.txt ] && [ "$(cat out/translate-left.txt)" != 0 ]; then
             gh workflow run translate.yml && echo "more to translate in a new run"
           fi

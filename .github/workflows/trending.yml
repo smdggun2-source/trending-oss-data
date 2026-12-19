@@ -47,7 +47,7 @@ jobs:
           fetch_asset state history.json.gz in
           fetch_asset latest trending-latest.json.gz in
           for round in 1 2 3 4 5; do
-            rm -rf out && gh release download latest -p snapshot-latest.json.gz -D in --clobber
+            rm -rf out && fetch_asset latest snapshot-latest.json.gz in
             fetch_asset state translations.json.gz in
             fetch_asset state categories.json.gz in
             node src/trending.mjs | tee -a "$GITHUB_STEP_SUMMARY"
@@ -55,11 +55,13 @@ jobs:
               gh release view state >/dev/null 2>&1 || gh release create state --title "State" --notes "Per-day star counts used to compute gains. Internal; the app reads trending-latest.json.gz from the latest release."
               # The app file first: if the history upload then fails, the next run
               # still has the old history and simply builds both again.
-              put_asset latest out/trending-latest.json.gz
+              put_asset latest out/trending-latest.json.gz in/trending-latest.json.gz
               put_asset state out/history.json.gz in/history.json.gz
               cp out/history.json.gz in/history.json.gz
               cp out/trending-latest.json.gz in/trending-latest.json.gz
             fi
+            # Follow-up runs only after what this round made is safely uploaded.
+            touch out/published.ok
             [ "$(cat out/pending.txt)" = 0 ] && break
             [ $round = 5 ] && break
             reset=$(gh api rate_limit -q .resources.core.reset)
@@ -73,6 +75,8 @@ jobs:
       - name: Start follow-up runs
         if: always()
         run: |
+          # Nothing is started after a failed upload: the regular schedule tries again.
+          if [ ! -f out/published.ok ]; then echo "not starting follow-up runs: this run did not finish publishing"; exit 0; fi
           if [ -f out/pending.txt ] && [ "$(cat out/pending.txt)" != 0 ]; then
             gh workflow run trending.yml && echo "backfill continues in a new run"
           fi

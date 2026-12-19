@@ -119,7 +119,10 @@ function cleanKo(t) {
 }
 
 // Make groups from the labels of the listed repositories: { label: Korean group name }.
-async function makeGroups(labelsOfListed, oldKo) {
+// Past the time limit no new names are asked for (those fields stay in 기타 until
+// the next run), so the run always has time left to upload what it made.
+let groupLeft = 0;
+async function makeGroups(labelsOfListed, oldKo, overTime = () => false) {
   const counts = new Map();
   for (const k of labelsOfListed) if (k) counts.set(k, (counts.get(k) || 0) + 1);
   const ko = {};
@@ -128,6 +131,7 @@ async function makeGroups(labelsOfListed, oldKo) {
   for (const [k, n] of counts) {
     if (fieldName(k) || n < MIN_SIZE) continue;
     let name = oldKo[k] || null;
+    if (!name && overTime()) { groupLeft++; continue; }
     if (!name) { try { name = cleanKo(await ask(KO_NAME_PROMPT(k), 20)); } catch { /* below */ } }
     if (name) ko[k] = name;
   }
@@ -225,7 +229,8 @@ async function main() {
       }
     }
     console.log(`named the field of ${labeled} repositories, left for next run ${labelLeft}`);
-    if (!broken) Object.assign(cats, await makeGroups(data.repos.map((r) => (cats.labels[r[0]]?.s === (r[di] || '') && cats.labels[r[0]].v === LABEL_V ? cats.labels[r[0]].k : null)), cats.ko));
+    if (!broken) Object.assign(cats, await makeGroups(data.repos.map((r) => (cats.labels[r[0]]?.s === (r[di] || '') && cats.labels[r[0]].v === LABEL_V ? cats.labels[r[0]].k : null)), cats.ko, () => Date.now() - t0 > MAX_MS));
+    if (groupLeft) console.log(`time is up: ${groupLeft} field names left for next run`);
     // Like translations, forget a field 30 days after its repository left the lists.
     for (const r of data.repos) if (cats.labels[r[0]]) cats.labels[r[0]].u = data.date;
     for (const k of Object.keys(cats.labels)) if (today - (Date.parse(cats.labels[k].u) || today) > 30 * 86400000) delete cats.labels[k];
@@ -233,7 +238,7 @@ async function main() {
     // A broken model server should not start run after run: report nothing left.
     // A follow-up run only when this one got somewhere, so ones that keep failing
     // do not start run after run; the daily schedule still tries them again.
-    await writeFile(join(OUT_DIR, 'translate-left.txt'), String(broken || done + labeled === 0 ? 0 : left + labelLeft));
+    await writeFile(join(OUT_DIR, 'translate-left.txt'), String(broken || done + labeled === 0 ? 0 : left + labelLeft + groupLeft));
   }
 
   const n = apply(data, cache, cats);
