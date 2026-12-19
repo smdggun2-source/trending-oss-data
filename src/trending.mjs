@@ -23,6 +23,7 @@ import { existsSync } from 'node:fs';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
+import { readAdvisories, adviseOf } from './advisories.mjs';
 
 const TOKEN = process.env.GITHUB_TOKEN;
 if (!TOKEN) { console.error('GITHUB_TOKEN is not set'); process.exit(1); }
@@ -179,8 +180,10 @@ async function main() {
   let reason = changed ? 'stars' : '';
   if (!reason && LATEST_IN && (!latest || latest.date !== snap.date)) reason = 'stale';
   if (!reason && LATEST_IN && latest.tk !== trKey) reason = 'translations';
+  // Security advisories that could not be read today are tried again (3 times a day at most).
+  if (!reason && Object.values(state.health || {}).some((h) => h.d === snapDay && ((h.retry && (h.tries || 0) < 3) || (h.adv && h.adv.length < 3)))) reason = 'security';
   if (!reason) { console.log('nothing changed'); return; }
-  if (reason !== 'stars') console.log(`rebuilding the app file (${reason === 'stale' ? 'the published one is missing or older than the snapshot' : 'translations changed'})`);
+  if (reason !== 'stars') console.log(`rebuilding the app file (${{ stale: 'the published one is missing or older than the snapshot', translations: 'translations changed', security: 'reading security advisories again' }[reason]})`);
   await writeFile(join(OUT_DIR, 'rebuilt-for.txt'), reason);
 
   // 3. Star facts. GitHub no longer shows who starred, so we report observed facts
@@ -264,7 +267,10 @@ async function main() {
           const login = n.author?.login;
           if (login && !login.endsWith('[bot]') && OUTSIDE.has(n.authorAssociation) && Date.parse(n.createdAt) >= since) people.add(login);
         }
-        x.check.push(people.size);
+        // Only the newest 100 of each were read: if all 100 are within the 90 days,
+        // older ones may be missed, and the app says "of the latest 100".
+        const cut = (nodes) => nodes.length >= 100 && Date.parse(nodes[nodes.length - 1].createdAt) >= since;
+        x.check.push(people.size, cut(r.issues.nodes) || cut(r.pullRequests.nodes) ? 1 : 0);
       });
     } catch (e) { console.warn(`  outside-author count failed: ${e.message}`); }
   }
@@ -276,7 +282,8 @@ async function main() {
   //    repository's published security advisories (total, without a patched version).
   state.health ??= {};
   const listed = [...used.keys()];
-  const stale = listed.filter((id) => state.health[id]?.d !== snapDay || state.health[id]?.retry);
+  // (Also, once, answers saved before the newest-release comparison existed.)
+  const stale = listed.filter((id) => state.health[id]?.d !== snapDay || (state.health[id]?.retry && (state.health[id].tries || 0) < 3) || (state.health[id]?.adv && state.health[id].adv.length < 3));
   const since30 = new Date((snapDay - 30) * DAY).toISOString();
   const headers = { Authorization: `Bearer ${TOKEN}`, 'User-Agent': 'trending-oss-data', Accept: 'application/vnd.github+json' };
   for (let i = 0; i < stale.length; i += 20) {
@@ -294,25 +301,25 @@ async function main() {
     for (const [k, id] of batch.entries()) {
       const r = data[`r${k}`];
       if (!r) continue;
-      let adv = null, retry = 0;
-      try {
-        const res = await fetch(`https://api.github.com/repos/${byId.get(id).row[1]}/security-advisories?state=published&per_page=100`, { headers });
-        if (res.ok) {
-          const list = (await res.json()).filter((a) => !a.withdrawn_at);
-          // An advisory with no version list cannot be called fixed.
-          adv = [list.length, list.filter((a) => !(a.vulnerabilities || []).length || a.vulnerabilities.some((v) => !v.patched_versions)).length];
-        } else if (res.status === 403 || res.status === 429 || res.status >= 500) retry = 1; // try again next run
-      } catch { retry = 1; }
-      // Keep yesterday's answer while today's could not be read.
-      if (retry && state.health[id]?.adv) adv = state.health[id].adv;
-      state.health[id] = { d: snapDay, c30: r.defaultBranchRef?.target?.history?.totalCount ?? null, arch: r.isArchived ? 1 : 0, tag: r.latestRelease?.tagName || '', adv, ...(retry ? { retry } : {}) };
+      // Every page of advisories; then [all, without a fixed version, hitting the newest release].
+      const tag = r.latestRelease?.tagName || '';
+      const got = await readAdvisories(byId.get(id).row[1], headers);
+      const old = state.health[id];
+      let adv = got.list ? adviseOf(got.list, tag) : null;
+      let ad = got.list ? snapDay : null;            // the day the advisories were read
+      // Could not read them now: keep the last answer with its own date (shown in the app).
+      if (got.retry && old?.adv) { adv = old.adv; ad = old.ad ?? old.d; }
+      const tries = got.retry ? (old?.d === snapDay ? old.tries || 0 : 0) + 1 : 0;
+      state.health[id] = { d: snapDay, c30: r.defaultBranchRef?.target?.history?.totalCount ?? null, arch: r.isArchived ? 1 : 0, tag, adv, ad, ...(got.retry ? { retry: 1, tries } : {}) };
     }
   }
   for (const id of Object.keys(state.health)) if (snapDay - state.health[id].d > 30) delete state.health[id];
   console.log(`health facts: ${stale.length} refreshed, ${listed.length} listed`);
   const healthOf = (id) => {
     const h = state.health[id];
-    return h ? [h.c30, h.arch, h.tag, h.adv ? h.adv[0] : null, h.adv ? h.adv[1] : null, isoOf(h.d)] : null;
+    // [commits in 30 days, archived, newest release, advisories, without a fix, day checked,
+    //  advisories hitting the newest release (null = could not compare), day advisories were read]
+    return h ? [h.c30, h.arch, h.tag, h.adv ? h.adv[0] : null, h.adv ? h.adv[1] : null, isoOf(h.d), h.adv ? h.adv[2] ?? null : null, h.ad != null ? isoOf(h.ad) : null] : null;
   };
   // Korean descriptions, translated once each by translate.mjs (see there).
   const ko = existsSync(KO_IN) ? JSON.parse(gunzipSync(await readFile(KO_IN))) : {};
