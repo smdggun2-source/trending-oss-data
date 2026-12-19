@@ -65,14 +65,15 @@ function hitsLatest(list, tag) {
 }
 
 // "v1.4.3", "release-1.4.3", "pkg@1.4.3" -> "1.4.3"; anything else -> null.
+// A date or build number ("20261219-041656") is not a version to compare.
 export function versionOfTag(tag) {
   const t = String(tag || '').trim().split('@').pop();
   const m = /^(?:v|version|release|rel)?[-_ ]?(\d+(?:\.\d+){0,3}(?:-[0-9A-Za-z.-]+)?)$/i.exec(t);
-  return m ? m[1] : null;
+  return m && m[1].split(/[.-]/)[0].length < 6 ? m[1] : null;
 }
 
 // Health facts kept per listed repository; v marks the current way of reading them.
-export const HEALTH_V = 2;
+export const HEALTH_V = 3;
 
 // Read again: not read for this snapshot day yet, or (at most 3 times a day) the
 // last read failed or was made the old way.
@@ -103,10 +104,10 @@ export function nextHealth(old, r, got, snapDay, today) {
   return { ...base, adv: null, ad: null };
 }
 
-// GitHub ranges: "< 1.2.3", ">= 1.0.0, < 1.2.3", "<= 2.0", "= 1.0.0", "1.0.0".
+// GitHub ranges: "< 1.2.3", ">= 1.0.0, < 1.2.3", ">=1.0.0 <1.2.3", "<= 2.0", "= 1.0.0", "1.0.0".
 // true/false, or null when the range cannot be read.
 export function inRange(v, range) {
-  const parts = String(range || '').split(',').map((s) => s.trim()).filter(Boolean);
+  const parts = String(range || '').split(',').flatMap((s) => s.trim().split(/\s+(?=[<>=])/)).map((s) => s.trim()).filter(Boolean);
   if (!parts.length) return null;
   for (const p of parts) {
     const m = /^(<=|>=|<|>|=)?\s*v?(\d+(?:\.\d+){0,3}(?:-[0-9A-Za-z.-]+)?)$/.exec(p);
