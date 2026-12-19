@@ -198,7 +198,8 @@ async function main() {
       if (t) { cache[r[0]] = { s: d, t }; done++; } else failed++;
     }
     // A broken model server should not start run after run: report nothing left.
-    const left = broken ? 0 : todo.length - done - failed;
+    // Failed ones stay "left": they are tried again (see translate-left.txt below).
+    const left = broken ? 0 : todo.length - done;
     console.log(`translated ${done}, failed ${failed}, left for next run ${left}`);
     // Forget repositories that have been off the lists for 30 days.
     const today = Date.parse(data.date) || Date.now();
@@ -216,10 +217,11 @@ async function main() {
       try {
         const k = cleanLabel(await ask(LABEL_PROMPT(r[0], r[di], r[li]), 12));
         labelErrors = 0;
-        if (k) { cats.labels[r[0]] = { s: r[di], k, v: LABEL_V, u: data.date }; labeled++; } else delete cats.labels[r[0]];
+        if (k) { cats.labels[r[0]] = { s: r[di], k, v: LABEL_V, u: data.date }; labeled++; } else { delete cats.labels[r[0]]; labelLeft++; }
       } catch (e) {
         console.log(`  ${r[0]}: ${e.message}`);
-        if (++labelErrors >= 5) { console.log('the model is not answering; stopping'); broken = true; labelLeft++; }
+        labelLeft++;
+        if (++labelErrors >= 5) { console.log('the model is not answering; stopping'); broken = true; }
       }
     }
     console.log(`named the field of ${labeled} repositories, left for next run ${labelLeft}`);
@@ -229,7 +231,9 @@ async function main() {
     for (const k of Object.keys(cats.labels)) if (today - (Date.parse(cats.labels[k].u) || today) > 30 * 86400000) delete cats.labels[k];
     await writeFile(join(OUT_DIR, 'categories.json.gz'), gzipSync(JSON.stringify(cats)));
     // A broken model server should not start run after run: report nothing left.
-    await writeFile(join(OUT_DIR, 'translate-left.txt'), String(broken ? 0 : left + labelLeft));
+    // A follow-up run only when this one got somewhere, so ones that keep failing
+    // do not start run after run; the daily schedule still tries them again.
+    await writeFile(join(OUT_DIR, 'translate-left.txt'), String(broken || done + labeled === 0 ? 0 : left + labelLeft));
   }
 
   const n = apply(data, cache, cats);

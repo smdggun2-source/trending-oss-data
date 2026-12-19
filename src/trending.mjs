@@ -22,12 +22,14 @@ import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { join } from 'node:path';
+import { createHash } from 'node:crypto';
 
 const TOKEN = process.env.GITHUB_TOKEN;
 if (!TOKEN) { console.error('GITHUB_TOKEN is not set'); process.exit(1); }
 const SNAPSHOT = process.env.SNAPSHOT;
 if (!SNAPSHOT) { console.error('SNAPSHOT is not set'); process.exit(1); }
 const STATE_IN = process.env.STATE_IN;
+const LATEST_IN = process.env.LATEST_IN;   // the app file now published, if any
 const OUT_DIR = process.env.OUT_DIR || 'out';
 const MAX_MS = Number(process.env.MAX_MINUTES || 50) * 60000;
 const TOP = Number(process.env.TOP || 100);
@@ -117,6 +119,11 @@ async function main() {
   const snapDay = dayOf(snap.date);
   const state = STATE_IN && existsSync(STATE_IN) ? await readGz(STATE_IN) : { v: 1, snapDate: null, repos: {} };
   const repos = state.repos;
+  const countIn = Object.keys(repos).length;
+  // Repositories whose star history cannot be read (deleted, blocked): tried
+  // again after 7 days, and meanwhile not counted as "still waiting".
+  state.gone ??= {};
+  for (const [id, d] of Object.entries(state.gone)) if (snapDay - d >= 7) delete state.gone[id];
   const rows = new Map(snap.rows.map((r) => [String(r[0]), r]));
   let changed = false;
 
@@ -142,21 +149,39 @@ async function main() {
   }
 
   // 2. Backfill what the state has not seen, newest repositories first.
-  const queue = snap.rows.filter((r) => !repos[String(r[0])]).sort((a, b) => b[8].localeCompare(a[8]));
+  const waiting = (r) => !repos[String(r[0])] && !state.gone[String(r[0])];
+  const queue = snap.rows.filter(waiting).sort((a, b) => b[8].localeCompare(a[8]));
   let filled = 0;
   for (const row of queue) {
     if (outOfBudget) break;
     const r = await backfill(row[0], row[2], snapDay - 1);
     if (!r) break;
     if (!r.gone) { repos[String(row[0])] = r; filled++; changed = true; }
+    else { state.gone[String(row[0])] = snapDay; changed = true; }
     if (filled % 500 === 0 && filled) console.log(`  backfilled ${filled}/${queue.length} (${calls} calls)`);
   }
-  const pending = snap.rows.filter((r) => !repos[String(r[0])]).length;
+  const pending = snap.rows.filter(waiting).length;
   console.log(`backfilled ${filled}, pending ${pending}, ${calls} calls, ${((Date.now() - started) / 60000).toFixed(1)} min`);
   await mkdir(OUT_DIR, { recursive: true });
-  await writeFile(join(OUT_DIR, "pending.txt"), String(pending));
+  // Another round or run only helps when this one got somewhere; otherwise the
+  // regular schedule tries again (no run after run that changes nothing).
+  await writeFile(join(OUT_DIR, "pending.txt"), String(filled > 0 ? pending : 0));
 
-  if (!changed) { console.log('nothing changed'); return; }
+  // The app file is built again when it is missing, older than the snapshot
+  // (an upload that failed last time), or made with other translations.
+  const KO_IN = process.env.KO_IN || 'in/translations.json.gz';
+  const CAT_IN = process.env.CAT_IN || 'in/categories.json.gz';
+  const tk = createHash('sha1');
+  for (const f of [KO_IN, CAT_IN]) tk.update(existsSync(f) ? await readFile(f) : Buffer.from('-'));
+  const trKey = tk.digest('hex').slice(0, 16);
+  let latest = null;
+  try { if (LATEST_IN && existsSync(LATEST_IN)) latest = await readGz(LATEST_IN); } catch { latest = null; }
+  let reason = changed ? 'stars' : '';
+  if (!reason && LATEST_IN && (!latest || latest.date !== snap.date)) reason = 'stale';
+  if (!reason && LATEST_IN && latest.tk !== trKey) reason = 'translations';
+  if (!reason) { console.log('nothing changed'); return; }
+  if (reason !== 'stars') console.log(`rebuilding the app file (${reason === 'stale' ? 'the published one is missing or older than the snapshot' : 'translations changed'})`);
+  await writeFile(join(OUT_DIR, 'rebuilt-for.txt'), reason);
 
   // 3. Star facts. GitHub no longer shows who starred, so we report observed facts
   //    only; the app shows them as one plain line, never as a verdict or a filter.
@@ -290,15 +315,14 @@ async function main() {
     return h ? [h.c30, h.arch, h.tag, h.adv ? h.adv[0] : null, h.adv ? h.adv[1] : null, isoOf(h.d)] : null;
   };
   // Korean descriptions, translated once each by translate.mjs (see there).
-  const KO_IN = process.env.KO_IN || 'in/translations.json.gz';
   const ko = existsSync(KO_IN) ? JSON.parse(gunzipSync(await readFile(KO_IN))) : {};
   const koOf = (row) => (ko[row[1]] && ko[row[1]].s === (row[4] || '') ? ko[row[1]].t : null);
   // Categories, also made by translate.mjs from what is on the lists.
-  const CAT_IN = process.env.CAT_IN || 'in/categories.json.gz';
   const cats = existsSync(CAT_IN) ? JSON.parse(gunzipSync(await readFile(CAT_IN))) : { labels: {}, groups: {} };
   const catOf = (row) => { const l = cats.labels[row[1]]; return l && l.s === (row[4] || '') && l.k ? (cats.groups[l.k] || '기타') : null; };
   const out = {
     date: snap.date,
+    tk: trKey,
     asOf: isoOf(snapDay - 1),
     coverage: { done: snap.rows.length - pending, total: snap.rows.length },
     periods: PERIODS,
@@ -309,6 +333,11 @@ async function main() {
     }),
     lists
   };
+  // A history much smaller than the one read in means something went wrong
+  // (a broken snapshot, a bad download): stop rather than replace months of days.
+  const countOut = Object.keys(repos).length;
+  if (countIn >= 1000 && countOut < countIn * 0.9) throw new Error(`history would shrink from ${countIn} to ${countOut} repositories; not writing it`);
+  if (!out.repos.length) throw new Error('the app file would be empty; not writing it');
   await mkdir(OUT_DIR, { recursive: true });
   await writeFile(join(OUT_DIR, 'trending-latest.json.gz'), gzipSync(JSON.stringify(out)));
   await writeFile(join(OUT_DIR, 'history.json.gz'), gzipSync(JSON.stringify(state)));

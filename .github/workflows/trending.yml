@@ -13,6 +13,11 @@ concurrency:
   group: trending
   cancel-in-progress: false
 
+# bash with pipefail: a failing step before "| tee" fails the job.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   trending:
     runs-on: ubuntu-latest
@@ -33,20 +38,27 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           SNAPSHOT: in/snapshot-latest.json.gz
           STATE_IN: in/history.json.gz
+          LATEST_IN: in/trending-latest.json.gz
           MAX_MINUTES: '45'
         run: |
+          source scripts/assets.sh
           mkdir -p in
-          gh release download state -p history.json.gz -D in || echo "no state yet, starting fresh"
+          # A file that exists but cannot be downloaded stops the run (no fresh restart over it).
+          fetch_asset state history.json.gz in
+          fetch_asset latest trending-latest.json.gz in
           for round in 1 2 3 4 5; do
             rm -rf out && gh release download latest -p snapshot-latest.json.gz -D in --clobber
-            gh release download state -p translations.json.gz -D in --clobber || echo "no translations yet"
-            gh release download state -p categories.json.gz -D in --clobber || echo "no categories yet"
+            fetch_asset state translations.json.gz in
+            fetch_asset state categories.json.gz in
             node src/trending.mjs | tee -a "$GITHUB_STEP_SUMMARY"
             if [ -f out/history.json.gz ]; then
               gh release view state >/dev/null 2>&1 || gh release create state --title "State" --notes "Per-day star counts used to compute gains. Internal; the app reads trending-latest.json.gz from the latest release."
-              gh release upload state out/history.json.gz --clobber
-              gh release upload latest out/trending-latest.json.gz --clobber
+              # The app file first: if the history upload then fails, the next run
+              # still has the old history and simply builds both again.
+              put_asset latest out/trending-latest.json.gz
+              put_asset state out/history.json.gz in/history.json.gz
               cp out/history.json.gz in/history.json.gz
+              cp out/trending-latest.json.gz in/trending-latest.json.gz
             fi
             [ "$(cat out/pending.txt)" = 0 ] && break
             [ $round = 5 ] && break
@@ -65,8 +77,9 @@ jobs:
             gh workflow run trending.yml && echo "backfill continues in a new run"
           fi
           # Translate descriptions that are new to the lists (one run at a time).
+          # (Not when the list was only rebuilt for new translations: nothing new to translate.)
           tbusy=$(gh run list --workflow translate.yml --json status -q '[.[] | select(.status != "completed")] | length')
-          if [ -f out/trending-latest.json.gz ] && [ "$tbusy" = 0 ]; then
+          if [ -f out/trending-latest.json.gz ] && [ "$(cat out/rebuilt-for.txt 2>/dev/null)" != translations ] && [ "$tbusy" = 0 ]; then
             gh workflow run translate.yml && echo "started translation"
           fi
           today=$(date -u +%F)

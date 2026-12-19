@@ -26,7 +26,19 @@ let lastSearchAt = 0;
 let searchCalls = 0;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// GitHub sometimes answers with "incomplete_results": some matches were left
+// out. Ask again (up to 3 more times) before taking such a page.
+let incompleteLeft = 0;
 async function search(q, page) {
+  for (let i = 0; ; i++) {
+    const j = await searchOnce(q, page);
+    if (!j.incomplete_results) return j;
+    if (i >= 3) { incompleteLeft++; console.warn(`  incomplete_results for "${q}" page ${page}, kept as is`); return j; }
+    await sleep(10000 * (i + 1));
+  }
+}
+
+async function searchOnce(q, page) {
   const wait = lastSearchAt + SEARCH_GAP_MS - Date.now();
   if (wait > 0) await sleep(wait);
   const url = `https://api.github.com/search/repositories?q=${encodeURIComponent(q)}&sort=stars&order=desc&per_page=${PER_PAGE}&page=${page}`;
@@ -66,7 +78,6 @@ async function drain(q, first) {
   keep(first.items);
   const pages = Math.ceil(Math.min(first.total_count, CAP) / PER_PAGE);
   for (let p = 2; p <= pages; p++) keep((await search(q, p)).items);
-  if (first.incomplete_results) console.warn(`  incomplete_results for "${q}"`);
 }
 
 // A single star value with more than CAP repositories: split by creation year.
@@ -128,6 +139,11 @@ async function main() {
     fields: ['id', 'full_name', 'stars', 'forks', 'description', 'language', 'license', 'pushed_at', 'created_at', 'archived'],
     rows: [...rows.values()].filter((r) => r[2] >= MIN_STARS).sort((a, b) => b[2] - a[2])
   };
+  // Far fewer than GitHub counted at the start means pages went missing: write
+  // nothing, so yesterday's snapshot stays published (the publish step fails).
+  if (out.rows.length < total * 0.97) {
+    throw new Error(`only ${out.rows.length} of ~${total} repositories collected (${incompleteLeft} incomplete pages); not publishing`);
+  }
   await mkdir(OUT_DIR, { recursive: true });
   const file = join(OUT_DIR, `snapshot-${date}.json.gz`);
   await writeFile(file, gzipSync(JSON.stringify(out)));

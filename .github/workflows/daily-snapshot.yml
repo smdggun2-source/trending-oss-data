@@ -17,6 +17,11 @@ concurrency:
   group: daily-snapshot
   cancel-in-progress: false
 
+# bash with pipefail: a failing step before "| tee" fails the job.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   snapshot:
     runs-on: ubuntu-latest
