@@ -36,6 +36,14 @@ const OLLAMA = process.env.OLLAMA || 'http://127.0.0.1:11434';
 const APPLY_ONLY = process.argv.includes('--apply');
 
 const HANGUL = /[가-힣]/;
+// Mostly Korean already? One Hangul syllable counts as three Latin letters (it
+// holds about as much), so "Claude Code용 플러그인" stays as it is while
+// "Korean language learning tool for students. 한국어" is translated.
+function mostlyKorean(d) {
+  const n = (re) => (d.match(re) || []).length;
+  const ko = n(/[가-힣]/g), other = n(/[A-Za-z]/g) + 3 * n(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/gu);
+  return ko > 0 && ko * 3 >= other;
+}
 // Drop a heading line the model sometimes adds, such as "프로젝트 설명:".
 const tidy = (t) => t.replace(/^[^\n]{0,30}[:：]\s*\n+/, '').trim();
 const readGz = async (p) => JSON.parse(gunzipSync(await readFile(p)));
@@ -202,8 +210,11 @@ async function main() {
     const todo = data.repos.filter((r) => {
       const d = r[di] || '';
       if (!d) return false;
-      if (HANGUL.test(d)) { cache[r[0]] = { s: d, t: d }; return false; } // already Korean
-      return cache[r[0]]?.s !== d || !cache[r[0]].t;   // new, changed, or not usable yet
+      if (mostlyKorean(d)) { cache[r[0]] = { s: d, t: d }; return false; } // already Korean
+      const c = cache[r[0]];
+      // Kept as it was only because it had some Hangul (the old rule): translate it now.
+      const oldRule = c && c.t === d && !c.f && HANGUL.test(d);
+      return c?.s !== d || !c.t || oldRule;   // new, changed, or not usable yet
     });
     console.log(`${todo.length} descriptions to translate with ${MODEL}`);
     let done = 0, failed = 0, errors = 0, broken = false;
