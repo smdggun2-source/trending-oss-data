@@ -14,6 +14,8 @@
 //   c: new stars per day, oldest first, ending at e (at most KEEP days)
 //   f: 1 when c reaches back to the repository's creation
 //   m: day the repository first went missing from the snapshot (dropped after 7 days)
+//   a: [first, last] day ranges in c that were filled by spreading one change over
+//      days the snapshot missed (the split per day is a guess; see windowGain)
 //
 // Env: GITHUB_TOKEN (required), SNAPSHOT (path to snapshot .json.gz), STATE_IN (optional),
 //      OUT_DIR (default out), MAX_MINUTES (default 50), TOP (default 100)
@@ -76,8 +78,10 @@ async function get(url) {
 }
 
 // Daily counts for one repository, days <= endDay. Fetches a second page only when the
-// first 30 weeks suggest the year total could matter for the lists.
-async function backfill(id, stars, endDay) {
+// first 30 weeks suggest the year total could matter for the lists, or when the
+// repository has so many stars that it could reach the year lists whatever the
+// first page says (mayMatter; see yearCouldMatter).
+async function backfill(id, stars, endDay, mayMatter = false) {
   const counts = new Map();
   let url = `https://api.github.com/repositories/${id}/stargazers/history`;
   let page = 0;
@@ -95,7 +99,7 @@ async function backfill(id, stars, endDay) {
     const sum = [...counts.values()].reduce((a, b) => a + b, 0);
     const oldest = Math.min(...counts.keys());
     if (page >= 2 || oldest <= endDay - KEEP + 1) break;
-    if (sum < 300 && sum < 0.25 * Math.max(stars - sum, 500)) break;
+    if (!mayMatter && sum < 300 && sum < 0.25 * Math.max(stars - sum, 500)) break;
     url = r.next;
   }
   const first = counts.size ? Math.min(...counts.keys()) : endDay + 1;
@@ -104,11 +108,33 @@ async function backfill(id, stars, endDay) {
   return { s: stars, e: endDay, f: sinceCreation ? 1 : 0, c };
 }
 
+// A year that is not fully known (fewer than 365 days, not since creation).
+const yearShort = (r) => r.c.length < 365 && r.f !== 1;
+
+// The lowest year gain and year score that still make the top lists, from the
+// repositories whose year is fully known. A repository whose year is not fully
+// known could still reach a list if all its stars came in the unknown part:
+// gain at most its stars, score at most stars / 500.
+function yearBar(repos) {
+  const g = [], sc = [];
+  for (const r of Object.values(repos)) {
+    if (yearShort(r)) continue;
+    const { g: y } = windowGain(r, 365);
+    g.push(y); sc.push(y / Math.max(r.s - y, 500));
+  }
+  const nth = (a) => (a.length >= TOP ? a.sort((x, y) => y - x)[TOP - 1] : 0);
+  return { many: nth(g), fast: nth(sc) };
+}
+const yearCouldMatter = (stars, bar) => stars > bar.many || stars / 500 > bar.fast;
+
 function windowGain(r, P) {
   const n = Math.min(P, r.c.length);
   let g = 0;
   for (let i = r.c.length - n; i < r.c.length; i++) g += r.c[i];
-  const exact = n === P || r.f === 1;
+  // A spread range cut by the start of the window holds a guessed part.
+  const from = r.e - n + 1;
+  const cut = (r.a || []).some(([a0, a1]) => a0 < from && from <= a1);
+  const exact = (n === P || r.f === 1) && !cut;
   if (!exact && n > 0) g = Math.round(g * P / n);
   // A gain can never be more than all the stars the repository has now (the
   // day counts include stars that were later taken back).
@@ -142,12 +168,36 @@ async function main() {
       const each = Math.trunc(diff / gap); // a missed day spreads the change evenly
       for (let i = 0; i < gap; i++) r.c.push(i === gap - 1 ? diff - each * (gap - 1) : each);
       if (r.c.length > KEEP) r.c.splice(0, r.c.length - KEEP);
+      if (gap > 1) (r.a ||= []).push([r.e + 1, endDay]);
       r.s = row[2]; r.e = endDay; applied++;
+      // Ranges that left the kept days are forgotten.
+      if (r.a) { r.a = r.a.filter(([, a1]) => a1 > endDay - r.c.length); if (!r.a.length) delete r.a; }
     }
     console.log(`folded snapshot ${snap.date} into ${applied} repositories`);
     state.snapDate = snap.date;
     changed = true;
   }
+
+  // 2a. Repositories whose year is not fully known but that could reach the year
+  //     lists: read their older star days now, so none is left out unseen.
+  //     (Earlier runs read only the newest 30 weeks for most repositories.)
+  const bar = yearBar(repos);
+  let extended = 0;
+  for (const [id, r] of Object.entries(repos)) {
+    if (outOfBudget) break;
+    if (!yearShort(r) || r.y === snapDay || !yearCouldMatter(r.s, bar)) continue;
+    let full;
+    try { full = await backfill(id, r.s, r.e, true); } catch (e) { console.warn(`  year of ${id}: ${String(e.message).slice(0, 120)}`); r.y = snapDay; continue; }
+    if (!full) break;
+    r.y = snapDay; changed = true;
+    if (full.gone) continue;
+    // Keep the days already counted from snapshots; add only the older ones.
+    const older = full.c.length - r.c.length;
+    if (older > 0) { r.c = [...full.c.slice(0, older), ...r.c]; if (r.c.length > KEEP) r.c.splice(0, r.c.length - KEEP); }
+    if (full.f) r.f = 1;
+    extended++;
+  }
+  console.log(`year bar: gain ${bar.many}, score ${bar.fast.toFixed(1)}; read older days for ${extended} repositories`);
 
   // 2. Backfill what the state has not seen, newest repositories first.
   const waiting = (r) => !repos[String(r[0])] && !state.gone[String(r[0])];
@@ -160,7 +210,7 @@ async function main() {
     // aside until tomorrow and the rest go on; five in a row means GitHub itself
     // is in trouble, so stop here and keep what was filled so far.
     let r;
-    try { r = await backfill(row[0], row[2], snapDay - 1); } catch (e) {
+    try { r = await backfill(row[0], row[2], snapDay - 1, yearCouldMatter(row[2], bar)); } catch (e) {
       console.warn(`  ${row[1]}: ${String(e.message).slice(0, 120)}; tried again tomorrow`);
       state.gone[String(row[0])] = snapDay - 6;
       failed++; changed = true;
