@@ -16,8 +16,9 @@ ok(A.versionOfTag('nightly') === null && A.versionOfTag('') === null, 'tags with
 const adv = (r, patched = '1.2.3') => ({ vulnerabilities: [{ vulnerable_version_range: r, patched_versions: patched }] });
 ok(JSON.stringify(A.adviseOf([adv('< 1.2.3'), adv('< 1.4.0')], 'v1.4.3')) === "[2,0,0,0]", 'all fixed before newest -> [2,0,0]');
 ok(JSON.stringify(A.adviseOf([adv('< 1.2.3'), adv('< 1.5.0', '1.5.0')], 'v1.4.3')) === "[2,0,1,0]", 'one still hits newest -> [2,0,1]');
-ok(JSON.stringify(A.adviseOf([adv('< 1.2.3')], '')) === "[1,0,null,0]", 'no release -> cannot compare');
-ok(JSON.stringify(A.adviseOf([adv('< 1.2.3', null)], 'v1.4.3')) === "[1,1,0,0]", 'no fixed version counted');
+ok(JSON.stringify(A.adviseOf([adv('< 1.2.3')], '')) === "[1,null,null,0]", 'no release -> cannot compare (nor say "not fixed")');
+ok(JSON.stringify(A.adviseOf([adv('< 1.2.3', null)], 'v1.4.3')) === "[1,0,0,0]", 'H09: no fixed version, but only old versions hit -> not "그대로"');
+ok(JSON.stringify(A.adviseOf([adv('< 2.0.0', null)], 'v1.4.3')) === "[1,1,1,0]", 'H09: no fixed version and the newest is hit -> "그대로"');
 // paging, retry
 const page = (n, next) => new Response(JSON.stringify(Array.from({ length: n }, (_, i) => adv('< 1.0.0'))), { headers: next ? { link: `<${next}>; rel="next"` } : {} });
 let calls = 0;

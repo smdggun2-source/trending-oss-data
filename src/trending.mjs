@@ -383,10 +383,12 @@ async function main() {
     const h = state.health[id];
     // [commits in 30 days, archived, newest release, advisories, without a fix, day checked,
     //  advisories hitting the newest release (null = could not say for sure), day advisories
-    //  were read, 1 when the advisories were too many to read them all]
+    //  were read, how complete (0 all, 1 too many to read, 2 a page failed part way),
+    //  for a new release not read yet: [last release, its advisories, day read] or null]
     if (!h) return null;
     const at = h.at !== undefined ? h.at : h.d;
-    return [h.c30, h.arch, h.tag, h.adv ? h.adv[0] : null, h.adv ? h.adv[1] : null, at != null ? isoOf(at) : null, h.adv ? h.adv[2] ?? null : null, h.ad != null ? isoOf(h.ad) : null, h.adv?.[3] ? 1 : 0];
+    const prev = !h.adv && h.prev ? [h.prev.tag, h.prev.n ?? null, h.prev.ad != null ? isoOf(h.prev.ad) : null] : null;
+    return [h.c30, h.arch, h.tag, h.adv ? h.adv[0] : null, h.adv ? h.adv[1] : null, at != null ? isoOf(at) : null, h.adv ? h.adv[2] ?? null : null, h.ad != null ? isoOf(h.ad) : null, h.adv?.[3] || 0, prev];
   };
   // Korean descriptions, translated once each by translate.mjs (see there).
   const ko = existsSync(KO_IN) ? JSON.parse(gunzipSync(await readFile(KO_IN))) : {};
