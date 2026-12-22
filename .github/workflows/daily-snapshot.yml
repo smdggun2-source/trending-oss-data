@@ -42,7 +42,9 @@ jobs:
           PREV_SNAPSHOT: prev/snapshot-latest.json.gz
         run: |
           # Yesterday's snapshot, to refuse one that is far smaller (pages went missing).
-          gh release download latest -p snapshot-latest.json.gz -D prev --clobber || echo "no previous snapshot to compare with"
+          # Only a really first run goes on without it; a failed download stops here.
+          source scripts/assets.sh
+          fetch_asset latest snapshot-latest.json.gz prev
           node src/snapshot.mjs
 
       - name: Publish to releases

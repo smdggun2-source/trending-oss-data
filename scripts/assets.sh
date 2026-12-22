@@ -20,8 +20,14 @@ fetch_asset() {
   elif grep -qx "$prev" <<<"$names"; then
     gh release download "$rel" -p "$prev" -D "$dir" --clobber || { echo "::error::could not download $prev; stopping"; return 1; }
     mv "$dir/$prev" "$dir/$name"
-    # Put the file back under its own name at once (it is not there to overwrite).
+    # Put the file back under its own name at once (it is not there to overwrite),
+    # then download it again to be sure it is really back, whole.
     gh release upload "$rel" "$dir/$name" || { echo "::error::could not put $name back"; return 1; }
+    rm -rf "$dir/.check"
+    if ! gh release download "$rel" -p "$name" -D "$dir/.check" >/dev/null 2>&1 || ! cmp -s "$dir/$name" "$dir/.check/$name"; then
+      rm -rf "$dir/.check"; echo "::error::$name put back but could not be confirmed; stopping"; return 1
+    fi
+    rm -rf "$dir/.check"
     echo "::warning::$name was missing from $rel; put back from $prev"
   else
     echo "$name: none yet, starting fresh"
@@ -42,7 +48,16 @@ put_asset() {
   tmp=$(mktemp -d)
   if [ -z "$old" ] || [ ! -f "$old" ]; then
     old=""
-    if gh release download "$rel" -p "$name" -D "$tmp/cur" >/dev/null 2>&1 && gzip -t "$tmp/cur/$name" 2>/dev/null; then old="$tmp/cur/$name"; fi
+    # Not there yet (a new release or file): nothing to keep. There but not
+    # downloadable or not whole: stop, so it is never replaced without a copy.
+    local names
+    if ! names=$(gh release view "$rel" --json assets -q '.assets[].name' 2>/dev/null); then
+      echo "::error::could not read release $rel; not replacing $name"; rm -rf "$tmp"; return 1
+    fi
+    if grep -qx "$name" <<<"$names"; then
+      if gh release download "$rel" -p "$name" -D "$tmp/cur" >/dev/null 2>&1 && gzip -t "$tmp/cur/$name" 2>/dev/null; then old="$tmp/cur/$name"
+      else echo "::error::could not download the $name already published; not replacing it"; rm -rf "$tmp"; return 1; fi
+    fi
   fi
   if [ -n "$old" ]; then
     cp "$old" "$tmp/$prev"
