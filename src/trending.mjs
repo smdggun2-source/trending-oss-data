@@ -127,7 +127,9 @@ function yearBar(repos) {
 }
 const yearCouldMatter = (stars, bar) => stars > bar.many || stars / 500 > bar.fast;
 
-function windowGain(r, P) {
+// stars: the stars shown for it. On a day with two snapshots only the first one is
+// folded into the state, and the second one's stars are shown; both must agree.
+function windowGain(r, P, stars = r.s) {
   const n = Math.min(P, r.c.length);
   let g = 0;
   for (let i = r.c.length - n; i < r.c.length; i++) g += r.c[i];
@@ -138,7 +140,7 @@ function windowGain(r, P) {
   if (!exact && n > 0) g = Math.round(g * P / n);
   // A gain can never be more than all the stars the repository has now (the
   // day counts include stars that were later taken back).
-  return { g: Math.max(0, Math.min(g, r.s)), exact };
+  return { g: Math.max(0, Math.min(g, stars)), exact };
 }
 
 async function main() {
@@ -290,7 +292,7 @@ async function main() {
     const r = repos[String(row[0])];
     if (!r) continue;
     const per = PERIODS.map((P) => {
-      const { g, exact } = windowGain(r, P);
+      const { g, exact } = windowGain(r, P, row[2]);
       return { g, exact, score: g / Math.max(row[2] - g, 500) };
     });
     scored.push({ row, per, check: starCheck(row, r) });
@@ -313,7 +315,8 @@ async function main() {
   //    member, collaborator or earlier contributor; no bots) who opened an issue or
   //    pull request in the last 90 days. One GraphQL query per 10 repositories.
   const flagged = [...used.keys()].map((id) => byId.get(id)).filter((x) => x.check[0] >= 1);
-  const since = (snapDay - 90) * DAY;
+  // Counted back from now, when GitHub is asked (the snapshot can be days old).
+  const since = Date.now() - 90 * DAY;
   const OUTSIDE = new Set(['NONE', 'FIRST_TIMER', 'FIRST_TIME_CONTRIBUTOR']);
   const sub = 'first:100, orderBy:{field:CREATED_AT, direction:DESC}) { nodes { createdAt authorAssociation author { login } } }';
   for (let i = 0; i < flagged.length; i += 10) {
@@ -356,7 +359,9 @@ async function main() {
   // the snapshot's day when the snapshot is late.
   const stale = listed.filter((id) => needsCheck(state.health[id], snapDay));
   const today = Math.floor(Date.now() / DAY);
-  const since30 = new Date((snapDay - 30) * DAY).toISOString();
+  // The 30 days end on the day of the check ("at", the day the app shows), not
+  // on the snapshot's day: with a late snapshot that would count more days.
+  const since30 = new Date(Date.now() - 30 * DAY).toISOString();
   const headers = { Authorization: `Bearer ${TOKEN}`, 'User-Agent': 'trending-oss-data', Accept: 'application/vnd.github+json' };
   for (let i = 0; i < stale.length; i += 20) {
     const batch = stale.slice(i, i + 20);
