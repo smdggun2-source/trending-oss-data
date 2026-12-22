@@ -68,6 +68,8 @@ ok(r.ko['t/red'] === '레드팀을 위한 자율 에이전트입니다.', 'red t
 ok(r.ko['t/h'] === '에이전트 실행 도구를 제공합니다.', 'harness: 실행 도구, with the right ending', r.ko);
 ok(r.ko['t/cc'] === 'Claude Code, Codex를 씁니다.', 'product names in their own letters', r.ko);
 ok(r.ko['t/bee'] === '허니 가게 프로그램입니다.' && r.ko['t/cloud'] === '클라우드 코드를 빠르게 씁니다.', 'the same Korean words elsewhere are left alone', r.ko);
+r = run({ 't/pot': 'A honeypot test harness', 't/both': 'Claude Code and cloud code' }, [['T', 'honeypot', '허니팟 테스트 하네스'], ['T', 'cloud code', '클로드 코드와 클라우드 코드']]);
+ok(r.ko['t/pot'] === '허니팟 테스트 실행 도구' && r.ko['t/both'] === 'Claude Code와 클라우드 코드', 'a honeypot and cloud code keep their own words', r.ko);
 r = run({ 't/twice': 'Studio with Claude Code', 't/org': 'Red team and organized teams' }, [['T', 'Studio', '클라우드 코드(Claude Code)로 만든 스튜디오입니다.'], ['T', 'organized', '적팀과 조직적 팀입니다.']]);
 ok(r.ko['t/twice'] === 'Claude Code로 만든 스튜디오입니다.' && r.ko['t/org'] === '레드팀과 조직적 팀입니다.', 'no name twice in a row; not inside another word', r.ko);
 r = run({ 't/red': 'Agent for Red Team' }, [], { 't/red': { s: 'Agent for Red Team', t: '적팀용 에이전트입니다.' } });

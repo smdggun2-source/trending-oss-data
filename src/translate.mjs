@@ -48,12 +48,16 @@ function mostlyKorean(d) {
 // Drop a heading line the model sometimes adds, such as "프로젝트 설명:".
 const tidy = (t) => t.replace(/^[^\n]{0,30}[:：]\s*\n+/, '').trim();
 // Words the small model often gets wrong. Each is put right only when the
-// original really has the English word, so other uses stay as they are.
+// original really has the English word, so other uses stay as they are. The last
+// item: another English word that the same Korean could stand for; then nothing
+// is changed (a honeypot is 허니팟, and cloud code is 클라우드 코드).
 const TERMS = [
   [/\bred[\s-]?team/i, /(?<![가-힣])(?:적|붉은|빨간)\s?팀/g, '레드팀'],
   [/\bblue[\s-]?team/i, /(?<![가-힣])(?:청|푸른|파란)\s?팀/g, '블루팀'],
-  [/\bharness(es)?\b/i, /(?<![가-힣])(?:하네스|하니스|허니|하우징)/g, '실행 도구'],
-  [/\bclaude code\b/i, /클라우드\s?코드|클로드\s?코드/g, 'Claude Code'],
+  [/\bharness(es)?\b/i, /(?<![가-힣])(?:하네스|하니스)/g, '실행 도구'],
+  [/\bharness(es)?\b/i, /(?<![가-힣])(?:허니|하우징)/g, '실행 도구', /honey|housing/i],
+  [/\bclaude code\b/i, /클로드\s?코드/g, 'Claude Code'],
+  [/\bclaude code\b/i, /클라우드\s?코드/g, 'Claude Code', /\bcloud[\s-]?(based\s)?cod/i],
   [/\bclaude\b/i, /클로드/g, 'Claude'],
   [/\bcodex\b/i, /코덱스/g, 'Codex'],
   [/\bopencode\b/i, /오픈\s?코드/g, 'OpenCode'],
@@ -64,7 +68,7 @@ const TERMS = [
 const ENDINGS = { 을: '를', 은: '는', 이: '가', 과: '와', 으로: '로' };
 function fixTerms(source, t) {
   if (!t || t === source) return t;   // the original itself is never changed
-  for (const [en, ko, right] of TERMS) if (en.test(source)) t = t.replace(ko, right).replaceAll(`${right}(${right})`, right);
+  for (const [en, ko, right, not] of TERMS) if (en.test(source) && !not?.test(source)) t = t.replace(ko, right).replaceAll(`${right}(${right})`, right);
   return t.replace(/실행 도구(으로|을|은|이|과)(?![가-힣])/g, (_, e) => '실행 도구' + ENDINGS[e]);
 }
 const readGz = async (p) => JSON.parse(gunzipSync(await readFile(p)));
