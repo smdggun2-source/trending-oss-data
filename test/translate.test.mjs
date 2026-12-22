@@ -61,6 +61,18 @@ ok(r.ko['c/two'] === '짧은 한 줄입니다.', 'one paragraph in, one out', r.
 r = run({ 'c/long': 'Tiny' }, [['T', 'Tiny', '가'.repeat(200)]]);
 ok(r.ko['c/long'] === null, 'far longer than the original: not used');
 
+// Words the model gets wrong, put right only when the original has the English word.
+r = run({ 't/red': 'Autonomous agent for Red Team', 't/h': 'An agent harness', 't/cc': 'Use Claude Code and Codex', 't/bee': 'Honey shop software', 't/cloud': 'Write cloud code fast' },
+  [['T', 'Red Team', '적팀을 위한 자율 에이전트입니다.'], ['T', 'agent harness', '에이전트 하우징을 제공합니다.'], ['T', 'Claude Code', '클라우드 코드, 코덱스를 씁니다.'], ['T', 'Honey', '허니 가게 프로그램입니다.'], ['T', 'cloud code', '클라우드 코드를 빠르게 씁니다.']]);
+ok(r.ko['t/red'] === '레드팀을 위한 자율 에이전트입니다.', 'red team: 레드팀, not 적팀', r.ko);
+ok(r.ko['t/h'] === '에이전트 실행 도구를 제공합니다.', 'harness: 실행 도구, with the right ending', r.ko);
+ok(r.ko['t/cc'] === 'Claude Code, Codex를 씁니다.', 'product names in their own letters', r.ko);
+ok(r.ko['t/bee'] === '허니 가게 프로그램입니다.' && r.ko['t/cloud'] === '클라우드 코드를 빠르게 씁니다.', 'the same Korean words elsewhere are left alone', r.ko);
+r = run({ 't/twice': 'Studio with Claude Code', 't/org': 'Red team and organized teams' }, [['T', 'Studio', '클라우드 코드(Claude Code)로 만든 스튜디오입니다.'], ['T', 'organized', '적팀과 조직적 팀입니다.']]);
+ok(r.ko['t/twice'] === 'Claude Code로 만든 스튜디오입니다.' && r.ko['t/org'] === '레드팀과 조직적 팀입니다.', 'no name twice in a row; not inside another word', r.ko);
+r = run({ 't/red': 'Agent for Red Team' }, [], { 't/red': { s: 'Agent for Red Team', t: '적팀용 에이전트입니다.' } });
+ok(r.ko['t/red'] === '레드팀용 에이전트입니다.' && r.asked.length === 0, 'ones translated before are put right without asking the model again', r.ko);
+
 // The model server is broken: stop early, start no run after run.
 const lots = Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`d/${i}`, `Broken text ${i}`]));
 r = run(lots, [['T', 'Broken', null], ['L', 'Broken', null]]);

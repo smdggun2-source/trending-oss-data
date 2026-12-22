@@ -47,6 +47,26 @@ function mostlyKorean(d) {
 }
 // Drop a heading line the model sometimes adds, such as "프로젝트 설명:".
 const tidy = (t) => t.replace(/^[^\n]{0,30}[:：]\s*\n+/, '').trim();
+// Words the small model often gets wrong. Each is put right only when the
+// original really has the English word, so other uses stay as they are.
+const TERMS = [
+  [/\bred[\s-]?team/i, /(?<![가-힣])(?:적|붉은|빨간)\s?팀/g, '레드팀'],
+  [/\bblue[\s-]?team/i, /(?<![가-힣])(?:청|푸른|파란)\s?팀/g, '블루팀'],
+  [/\bharness(es)?\b/i, /(?<![가-힣])(?:하네스|하니스|허니|하우징)/g, '실행 도구'],
+  [/\bclaude code\b/i, /클라우드\s?코드|클로드\s?코드/g, 'Claude Code'],
+  [/\bclaude\b/i, /클로드/g, 'Claude'],
+  [/\bcodex\b/i, /코덱스/g, 'Codex'],
+  [/\bopencode\b/i, /오픈\s?코드/g, 'OpenCode'],
+  [/\bopenclaw\b/i, /오픈\s?클로(?!드)/g, 'OpenClaw'],
+  [/\bantigravity\b/i, /[앤안]티그래비티/g, 'Antigravity']
+];
+// The Korean ending after a word that no longer ends in a consonant (하우징을 -> 도구를).
+const ENDINGS = { 을: '를', 은: '는', 이: '가', 과: '와', 으로: '로' };
+function fixTerms(source, t) {
+  if (!t || t === source) return t;   // the original itself is never changed
+  for (const [en, ko, right] of TERMS) if (en.test(source)) t = t.replace(ko, right).replaceAll(`${right}(${right})`, right);
+  return t.replace(/실행 도구(으로|을|은|이|과)(?![가-힣])/g, (_, e) => '실행 도구' + ENDINGS[e]);
+}
 const readGz = async (p) => JSON.parse(gunzipSync(await readFile(p)));
 
 const PROMPT = (d) =>
@@ -93,7 +113,7 @@ async function translate(d) {
     console.log(`  not used (${!t ? 'empty' : !HANGUL.test(t) ? 'no Korean' : 'too long'}): ${JSON.stringify(t.slice(0, 200))}`);
     return null;
   }
-  return { t };
+  return { t: fixTerms(d, t) };
 }
 
 // ---------- categories ----------
@@ -206,7 +226,7 @@ async function main() {
   const cache = existsSync(KO_IN) ? await readGz(KO_IN) : {};
   const cats = existsSync(CAT_IN) ? await readGz(CAT_IN) : { labels: {}, groups: {} };
   cats.ko = cats.ko || {};
-  for (const c of Object.values(cache)) if (c && c.t) c.t = tidy(c.t);
+  for (const c of Object.values(cache)) if (c && c.t) c.t = fixTerms(c.s, tidy(c.t));
   const di = data.fields.indexOf('description');
 
   if (!APPLY_ONLY) {
