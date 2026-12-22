@@ -36,7 +36,22 @@ jobs:
         with:
           node-version: 24
 
+      # The schedule often comes hours late, after trending.yml has already started
+      # today's snapshot: one a day is enough (a run started by hand always collects).
+      - name: Is today's snapshot there already
+        id: today
+        if: github.event_name == 'schedule'
+        run: |
+          source scripts/assets.sh
+          fetch_asset latest snapshot-latest.json.gz prev
+          have=$(node -e "console.log(JSON.parse(require('zlib').gunzipSync(require('fs').readFileSync('prev/snapshot-latest.json.gz'))).date)" || echo none)
+          if [ "$have" = "$(date -u +%F)" ]; then
+            echo "done=yes" >> "$GITHUB_OUTPUT"
+            echo "today's snapshot is already published; nothing to collect" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Collect snapshot
+        if: steps.today.outputs.done != 'yes'
         env:
           GITHUB_TOKEN: ${{ github.token }}
           PREV_SNAPSHOT: prev/snapshot-latest.json.gz
@@ -48,7 +63,7 @@ jobs:
           node src/snapshot.mjs
 
       - name: Publish to releases
-        if: env.MIN_STARS == '500'
+        if: env.MIN_STARS == '500' && steps.today.outputs.done != 'yes'
         run: |
           # The date the run started with (a run can end after midnight UTC).
           FILE=$(ls out/snapshot-*.json.gz | head -1)
@@ -63,7 +78,7 @@ jobs:
           echo "published $FILE ($(du -h "$FILE" | cut -f1))" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Fold the new snapshot into the gains
-        if: env.MIN_STARS == '500'
+        if: env.MIN_STARS == '500' && steps.today.outputs.done != 'yes'
         run: gh workflow run trending.yml
 
       - name: Test run summary

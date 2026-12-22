@@ -127,8 +127,7 @@ function yearBar(repos) {
 }
 const yearCouldMatter = (stars, bar) => stars > bar.many || stars / 500 > bar.fast;
 
-// stars: the stars shown for it. On a day with two snapshots only the first one is
-// folded into the state, and the second one's stars are shown; both must agree.
+// stars: the stars shown for it (the gain never says more than those).
 function windowGain(r, P, stars = r.s) {
   const n = Math.min(P, r.c.length);
   let g = 0;
@@ -156,8 +155,12 @@ async function main() {
   const rows = new Map(snap.rows.map((r) => [String(r[0]), r]));
   let changed = false;
 
-  // 1. Fold the snapshot in.
-  if (state.snapDate !== snap.date) {
+  // 1. Fold the snapshot in. A second snapshot of the same day (started by hand)
+  //    is folded in too: what changed since the first one goes to the same last
+  //    day, so the gains and the stars shown come from one snapshot. With the same
+  //    snapshot as last time nothing differs and nothing is changed.
+  {
+    const again = state.snapDate === snap.date;
     const endDay = snapDay - 1;
     let applied = 0;
     for (const [id, r] of Object.entries(repos)) {
@@ -165,8 +168,12 @@ async function main() {
       if (!row) { r.m ??= snapDay; if (snapDay - r.m >= 7) delete repos[id]; continue; }
       delete r.m;
       const gap = endDay - r.e;
-      if (gap <= 0) continue;
       const diff = row[2] - r.s;
+      if (gap === 0 && again && diff) {
+        if (r.c.length) r.c[r.c.length - 1] += diff; else r.c.push(diff);
+        r.s = row[2]; applied++;
+      }
+      if (gap <= 0) continue;
       const each = Math.trunc(diff / gap); // a missed day spreads the change evenly
       for (let i = 0; i < gap; i++) r.c.push(i === gap - 1 ? diff - each * (gap - 1) : each);
       if (r.c.length > KEEP) r.c.splice(0, r.c.length - KEEP);
@@ -175,9 +182,11 @@ async function main() {
       // Ranges that left the kept days are forgotten.
       if (r.a) { r.a = r.a.filter(([, a1]) => a1 > endDay - r.c.length); if (!r.a.length) delete r.a; }
     }
-    console.log(`folded snapshot ${snap.date} into ${applied} repositories`);
-    state.snapDate = snap.date;
-    changed = true;
+    if (!again || applied) {
+      console.log(`folded ${again ? 'another ' : ''}snapshot ${snap.date} into ${applied} repositories`);
+      state.snapDate = snap.date;
+      changed = true;
+    }
   }
 
   // 2a. Repositories whose year is not fully known but that could reach the year

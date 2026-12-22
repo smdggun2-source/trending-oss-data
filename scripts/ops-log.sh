@@ -13,7 +13,7 @@ sort -n | while IFS=$'\t' read -r id wf ev res t0 t1; do
   secs=$(( $(date -d "$t1" +%s) - $(date -d "$t0" +%s) ))
   start=$(date -u -d "$t0 9 hours" '+%m-%d %H:%M')  # KST
   what=$(gh run view "$id" --log 2>/dev/null | sed 's/^[^\t]*\t[^\t]*\t[^ ]* //' |
-    grep -E '^(year bar|folded snapshot|backfilled|health facts|wrote |translated |named the field|nothing changed|[0-9-]+: [0-9]+ repositories)' |
+    grep -E '^(year bar|folded (another )?snapshot|today.s snapshot is already|backfilled|health facts|wrote |translated |named the field|nothing changed|[0-9-]+: [0-9]+ repositories)' |
     sed -E 's/\|/\//g' | tr '\n' ';' | sed 's/;$//; s/;/; /g' | cut -c1-400 || true)
   echo "| $id | $wf | $ev | $start | ${secs}s | $res | ${what:-} |" >> "$OUT"
 done

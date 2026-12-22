@@ -111,5 +111,13 @@ is('outside people: 90 days back from the check (88 days ago counts, 92 does not
 // is shown. A repository younger than a month: all its stars are gains.
 const twice = run('ranking-twice', { 1: { name: 't/young', before: 1000, now: 1020, forks: 500, f: 1, first: snapDay - 10, days: at({ 9: 700, 1: 350 }) } }, 10, true);
 is('two snapshots on one day: the gain goes up to the stars shown', [twice.get('t/young', 'stars'), twice.get('t/young', 'gains')], [1020, [1020, 1020, 1020]]);
+// An older one: what changed since the first snapshot is in the gain, and only once.
+const old2 = { 1: { name: 't/old', before: 9000, now: 9040, forks: 500, f: 0, first: snapDay - 370, days: at({ 5: 100, 1: 60 }) } };
+const second = run('ranking-second', old2, 10, true);
+is('second snapshot of a day: its new stars are in every gain', second.get('t/old', 'gains'), [200, 200, 200]);
+const st = JSON.parse(gunzipSync(readFileSync(join(tmpdir(), 'toss-test/ranking-second/out/history.json.gz')))).repos[1];
+is('kept with the stars of the second one, on the same last day', [st.s, st.e, st.c.at(-1), st.c.length], [9040, snapDay - 1, 100, 370]);
+const third = run('ranking-third', { 1: { ...old2[1], before: 9040, days: at({ 5: 100, 1: 100 }) } }, 10, true);
+is('the same snapshot read again: nothing is added twice', [third.get('t/old', 'gains'), /folded/.test(third.log)], [[200, 200, 200], false]);
 console.log(bad ? `${bad} FAILED` : 'all passed');
 process.exit(bad ? 1 : 0);

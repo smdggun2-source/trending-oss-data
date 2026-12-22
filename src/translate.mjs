@@ -7,6 +7,7 @@
 // only when the original description changes. One whose answers are not usable
 // is kept as { s, f: tries } and tried again, at most 3 times; then the original
 // is kept as it is (t = s), like a description with nothing to translate.
+// v: the rule version an entry was made with (RULE_V).
 //
 //   node src/translate.mjs            translate what is missing, then patch the app file
 //   node src/translate.mjs --apply    only patch the app file from the cache
@@ -71,6 +72,9 @@ async function ask(content, num_predict) {
   return String((await res.json()).message?.content || '').trim();
 }
 
+// Version 2: only a mostly Korean description is kept as it is. An answer equal to
+// a source with some Hangul is final under it, and not asked for again every run.
+const RULE_V = 2;
 const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
 // Same letters and digits, whatever the punctuation ("A · B" and "A, B").
 const bare = (x) => String(x).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
@@ -213,11 +217,11 @@ async function main() {
       if (mostlyKorean(d)) { cache[r[0]] = { s: d, t: d }; return false; } // already Korean
       const c = cache[r[0]];
       // Kept as it was only because it had some Hangul (the old rule): translate it now.
-      const oldRule = c && c.t === d && !c.f && HANGUL.test(d);
+      const oldRule = c && c.t === d && !c.f && c.v !== RULE_V && HANGUL.test(d);
       return c?.s !== d || !c.t || oldRule;   // new, changed, or not usable yet
     });
     console.log(`${todo.length} descriptions to translate with ${MODEL}`);
-    let done = 0, failed = 0, errors = 0, broken = false;
+    let done = 0, failed = 0, kept = 0, errors = 0, broken = false;
     for (const r of todo) {
       if (Date.now() - t0 > MAX_MS) break;
       const d = r[di];
@@ -226,21 +230,22 @@ async function main() {
         console.log(`  ${r[0]}: ${e.message}`);
         if (++errors >= 5) { console.log('the model is not answering; stopping'); broken = true; break; }
       }
-      if (got?.t) { cache[r[0]] = { s: d, t: got.t }; done++; }
-      else if (got?.same) { cache[r[0]] = { s: d, t: d }; done++; console.log(`  ${r[0]}: only names, kept as it is`); }
+      if (got?.t) { cache[r[0]] = { s: d, t: got.t, v: RULE_V }; done++; }
+      else if (got?.same) { cache[r[0]] = { s: d, t: d, v: RULE_V }; done++; console.log(`  ${r[0]}: only names, kept as it is`); }
       else {
         failed++;
         // An answer that was not usable counts as a try (a model that did not answer does not).
         if (answered) {
           const f = (cache[r[0]]?.s === d ? cache[r[0]].f || 0 : 0) + 1;
           cache[r[0]] = f >= 3 ? { s: d, t: d, f } : { s: d, f };
-          if (f >= 3) console.log(`  ${r[0]}: no usable answer 3 times, the original is kept`);
+          if (f >= 3) { kept++; console.log(`  ${r[0]}: no usable answer 3 times, the original is kept`); }
         }
       }
     }
     // A broken model server should not start run after run: report nothing left.
     // Failed ones stay "left": they are tried again (see translate-left.txt below).
-    const left = broken ? 0 : todo.length - done;
+    // Ones kept in the original after 3 tries are finished, not left.
+    const left = broken ? 0 : todo.length - done - kept;
     console.log(`translated ${done}, failed ${failed}, left for next run ${left}`);
     // Forget repositories that have been off the lists for 30 days.
     const today = Date.parse(data.date) || Date.now();
@@ -275,7 +280,7 @@ async function main() {
     // A broken model server should not start run after run: report nothing left.
     // A follow-up run only when this one got somewhere, so ones that keep failing
     // do not start run after run; the daily schedule still tries them again.
-    await writeFile(join(OUT_DIR, 'translate-left.txt'), String(broken || done + labeled === 0 ? 0 : left + labelLeft + groupLeft));
+    await writeFile(join(OUT_DIR, 'translate-left.txt'), String(broken || done + kept + labeled === 0 ? 0 : left + labelLeft + groupLeft));
   }
 
   const n = apply(data, cache, cats);
