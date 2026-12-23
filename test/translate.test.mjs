@@ -85,6 +85,12 @@ ok(!Object.values(r.cache).some((c) => c.f), 'and no try is counted against a de
 const web = Object.fromEntries(Array.from({ length: 4 }, (_, i) => [`e/w${i}`, `Site ${i}`]));
 r = run({ ...web, 'e/g': 'Chess board' }, [['L', 'Chess', 'game']]);
 ok(r.cat['e/w0'] === '웹' && r.cat['e/g'] === '기타', 'a field with 3 or more has its own group, a single one goes to 기타', r.cat);
+// A tool called a game with no word about games in it is asked about once more.
+const odd = { 'g/tool': 'Theme gallery for an editor', 'g/real': 'Emulator for Nintendo', 'g/stay': 'Funny little board' };
+r = run({ ...web, ...odd }, [['L', 'not a game', 'web'], ['L', 'gallery', 'game'], ['L', 'Nintendo', 'game']]);
+ok(r.cat['g/tool'] === '웹' && r.cat['g/real'] === '기타', 'an odd game is asked about again, a real one stays a game', [r.cat, r.asked]);
+r = run({ ...web, ...odd }, [['L', 'gallery', 'game'], ['L', 'Nintendo', 'game']]);
+ok(r.cat['g/tool'] === '기타', 'still called a game: no field, 기타', r.cat);
 r = run({ 'f/now': 'Here now' }, [], { 'f/old': { s: 'x', t: '옛 글', u: '2026-11-01' }, 'f/recent': { s: 'x', t: '요즘 글', u: '2026-12-10' } });
 ok(!r.cache['f/old'] && !!r.cache['f/recent'], 'forgotten 30 days after leaving the lists, not before', Object.keys(r.cache));
 console.log(bad ? `${bad} FAILED` : 'all passed'); process.exit(bad ? 1 : 0);

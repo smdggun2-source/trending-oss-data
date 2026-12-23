@@ -149,6 +149,18 @@ const FIELD_NAMES = [
   [/automation|robot/, '자동화'],
   [/software|programming|computer science|information technology|testing|development|developer|coding/, '개발 도구']
 ];
+// The small model sometimes calls a tool with a playful look a game. It counts
+// as one only when the project's own words say something about games; if not, the
+// model is asked once more, told that it is not a game.
+const GAME_WORDS = /game|gaming|unity|unreal|godot|minecraft|roblox|steam|emulat|nintendo|xbox|playstation|ps[1-5]\b|\bgta\b|pixel|\brpg\b|chess|게임|游戏|遊戲|ゲーム/i;
+const oddGame = (label, name, d) => fieldName(label) === '게임' && !GAME_WORDS.test(`${name} ${d}`);
+const NO_FIELD = 'unclear';   // no field: goes into 기타
+const askField = async (name, d, lang) => {
+  const k = cleanLabel(await ask(LABEL_PROMPT(name, d, lang), 12));
+  if (!k || !oddGame(k, name, d)) return k;
+  const again = cleanLabel(await ask(LABEL_PROMPT(name, d, lang) + '\n\nThis project is not a game and not about games.', 12));
+  return !again || fieldName(again) === '게임' ? NO_FIELD : again;
+};
 const fieldName = (label) => (FIELD_NAMES.find(([re]) => re.test(label)) || [])[1] || null;
 
 const KO_NAME_PROMPT = (label) =>
@@ -181,7 +193,7 @@ async function makeGroups(labelsOfListed, oldKo, overTime = () => false) {
   const nameOf = (k) => fieldName(k) || ko[k] || oldKo[k] || null;
   // Fields with no fixed name are named by the model only when they are big enough to show.
   for (const [k, n] of counts) {
-    if (fieldName(k) || n < MIN_SIZE) continue;
+    if (fieldName(k) || n < MIN_SIZE || k === NO_FIELD) continue;
     let name = oldKo[k] || null;
     if (!name && overTime()) { groupLeft++; continue; }
     if (!name) { try { name = cleanKo(await ask(KO_NAME_PROMPT(k), 20)); } catch { /* below */ } }
@@ -280,12 +292,12 @@ async function main() {
 
     // Name the field of each listed repository once, then group the names again.
     const li = data.fields.indexOf('language');
-    const unlabeled = data.repos.filter((r) => (r[di] || '') && (cats.labels[r[0]]?.s !== r[di] || cats.labels[r[0]]?.v !== LABEL_V));
+    const unlabeled = data.repos.filter((r) => (r[di] || '') && (cats.labels[r[0]]?.s !== r[di] || cats.labels[r[0]]?.v !== LABEL_V || oddGame(cats.labels[r[0]].k, r[0], r[di])));
     let labeled = 0, labelLeft = 0, labelErrors = 0;
     for (const r of unlabeled) {
       if (broken || Date.now() - t0 > MAX_MS) { labelLeft++; continue; }
       try {
-        const k = cleanLabel(await ask(LABEL_PROMPT(r[0], r[di], r[li]), 12));
+        const k = await askField(r[0], r[di], r[li]);
         labelErrors = 0;
         if (k) { cats.labels[r[0]] = { s: r[di], k, v: LABEL_V, u: data.date }; labeled++; } else { delete cats.labels[r[0]]; labelLeft++; }
       } catch (e) {
