@@ -97,7 +97,9 @@ const BLANK = /\[[^\]\n]*\b(?:name|link|url|command|project|product|model|descri
 const madeUpBlank = (d, t) => (d.includes('[') ? (t.match(BLANK) || []).some((x) => !d.includes(x)) : /\[[^\]\n]+\]/.test(t));
 const onePar = (d) => !/\n\s*\n/.test(d.trim());
 // A translation kept from before that the rules of today would not take.
-const badKept = (c) => !!c.t && c.t !== c.s && (madeUpBlank(c.s, c.t) || (onePar(c.s) && !onePar(c.t)));
+// Only an opening line ("이 프로젝트는 다음과 같습니다."): it says nothing.
+const saysNothing = (t) => /^[^.\n]*다음과 같(?:습니다|아요|이 설명[^.\n]*)[.:]?$/.test(t.trim());
+const badKept = (c) => !!c.t && c.t !== c.s && (saysNothing(c.t) || madeUpBlank(c.s, c.t) || (onePar(c.s) && !onePar(c.t)));
 
 async function ask(content, num_predict) {
   const res = await fetch(`${OLLAMA}/api/chat`, {
@@ -123,6 +125,8 @@ const bare = (x) => String(x).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
 // { t } a usable translation | { same: true } nothing to translate (only names) | null
 async function translate(d, again = false) {
   let t = tidy((await ask(PROMPT(d.slice(0, 600)) + (again ? '\n\nThe text above is the whole description. Translate only that text. Do not write about the project in general and do not use square brackets.' : ''), 400)).replace(/^["'“”]+|["'“”]+$/g, '').trim());
+  // Looked at before the cut below: blanks further on mean that it is no translation at all.
+  const whole = t;
   // One paragraph in, one paragraph out: after a short source the small model
   // sometimes goes on with paragraphs it made up.
   if (onePar(d)) t = t.split(/\n\s*\n/)[0].trim().replace(/^["'“”]+|["'“”]+$/g, '').trim();
@@ -135,7 +139,7 @@ async function translate(d, again = false) {
     return null;
   }
   // Blanks to fill in instead of a translation: asked once more, told not to.
-  if (madeUpBlank(d, t)) {
+  if (saysNothing(t) || (madeUpBlank(d, whole) && (again || onePar(whole))) || madeUpBlank(d, t)) {
     console.log(`  not used (blanks to fill in): ${JSON.stringify(t.slice(0, 200))}`);
     return again ? null : translate(d, true);
   }
@@ -154,6 +158,7 @@ const LABEL_PROMPT = (name, d, lang) =>
 // The model's field names vary in wording ("game development", "gaming"), so
 // common wordings get one plain Korean name here. This only names fields; which
 // groups appear still depends on what is on the lists that day.
+const MEDIA = '사진·영상·음악';
 const FIELD_NAMES = [
   [/artificial intelligence|\bai\b|machine learning|natural language|speech recognition|\bllm/, 'AI'],
   [/secur|privacy|hacking/, '보안'],
@@ -162,8 +167,7 @@ const FIELD_NAMES = [
   [/educat|learning|teaching/, '교육'],
   [/mobile|android|\bios\b/, '모바일 앱'],
   [/social/, '소셜 미디어'],
-  [/music|audio|sound|voice/, '음악·소리'],
-  [/video|media|stream|image|photo|graphic|television/, '사진·영상'],
+  [/video|audio|sound|voice|media|stream|image|photo|graphic|television|music/, MEDIA],
   [/design|user interface|\bui\b|\bart\b/, '디자인'],
   [/web/, '웹'],
   [/operating system|system software|virtuali|hardware|embedded|computer systems|system maintenance/, '운영체제·시스템'],
@@ -177,8 +181,8 @@ const FIELD_NAMES = [
 // model is asked once more, told that it is not a game.
 const GAME_WORDS = /game|gaming|unity|unreal|godot|minecraft|roblox|steam|emulat|nintendo|xbox|playstation|ps[1-5]\b|\bgta\b|pixel|\brpg\b|chess|게임|游戏|遊戲|ゲーム/i;
 // The same for photos and videos: a graphics card driver and a TV cleaner were called that.
-const MEDIA_WORDS = /video|movie|film|cinema|photo|image|picture|camera|graphic(?!s (?:card|driver))|media|youtube|tiktok|douyin|iptv|svg|vector|animat|motion|illustrat|\b3d\b|render|draw|paint|art\b|design|pixel|subtitle|영상|사진|그림|视频|影|图|抖音|剪辑|動画|写真/i;
-const ODD = { 게임: [GAME_WORDS, 'This project is not a game and not about games.'], '사진·영상': [MEDIA_WORDS, 'This project is not about photos, videos or graphics.'] };
+const MEDIA_WORDS = /music|audio|sound|voice|song|speech|podcast|karaoke|capcut|音乐|음악|video|movie|film|cinema|photo|image|picture|camera|graphic(?!s (?:card|driver))|media|youtube|tiktok|douyin|iptv|svg|vector|animat|motion|illustrat|\b3d\b|render|draw|paint|art\b|design|pixel|subtitle|영상|사진|그림|视频|影|图|抖音|剪辑|動画|写真/i;
+const ODD = { 게임: [GAME_WORDS, 'This project is not a game and not about games.'], [MEDIA]: [MEDIA_WORDS, 'This project is not about photos, videos, music or graphics.'] };
 const oddField = (label, name, d) => { const o = ODD[fieldName(label)]; return o && !o[0].test(`${name} ${d}`) ? o[1] : null; };
 const NO_FIELD = 'unclear';   // no field: goes into 기타
 const askField = async (name, d, lang) => {
@@ -321,7 +325,8 @@ async function main() {
 
     // Name the field of each listed repository once, then group the names again.
     const li = data.fields.indexOf('language');
-    const unlabeled = data.repos.filter((r) => (r[di] || '') && (cats.labels[r[0]]?.s !== r[di] || cats.labels[r[0]]?.v !== LABEL_V || oddField(cats.labels[r[0]].k, r[0], r[di])));
+    const unlabeled = data.repos.filter((r) => (r[di] || '') && (cats.labels[r[0]]?.s !== r[di] || cats.labels[r[0]]?.v !== LABEL_V || oddField(cats.labels[r[0]].k, r[0], r[di])
+      || (cats.labels[r[0]].k === NO_FIELD && MEDIA_WORDS.test(`${r[0]} ${r[di]}`))));
     let labeled = 0, labelLeft = 0, labelErrors = 0;
     for (const r of unlabeled) {
       if (broken || Date.now() - t0 > MAX_MS) { labelLeft++; continue; }

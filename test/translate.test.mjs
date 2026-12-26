@@ -74,6 +74,12 @@ ok(r.ko['p/src'] === '[3,null,4]를 씁니다.' && r.ko['p/note'] === '목록 [�
 r = run({ 'z/a': '现代任务管理器', 'z/b': '支持简中' }, [['T', '任务管理器', '현대 任务管理器는 좋아요.'], ['T', '简中', '한국어(간체/번체)를 지원해요.']]);
 ok(r.ko['z/a'] === '현대 작업 관리자는 좋아요.' && r.ko['z/b'] === '중국어(간체/번체)를 지원해요.', 'Chinese words left as they were, and Chinese called Korean, are put right', r.ko);
 
+const intro = '이 소프트웨어 프로젝트는 다음과 같습니다.';
+r = run({ 'p/intro': 'Eyes for your agent' }, [['T', 'square brackets', '에이전트에게 눈을 달아 줘요.'], ['T', 'Eyes', intro + '\n\n[Project Name]입니다.']], { 'p/intro': { s: 'Eyes for your agent', t: intro } });
+ok(r.ko['p/intro'] === '에이전트에게 눈을 달아 줘요.' && r.asked.length === 2, 'only an opening line: not a translation, also when kept from before', [r.ko, r.asked]);
+r = run({ 'p/more': 'Agent memory' }, [['T', 'memory', '에이전트 메모리예요.\n\n[link to project]']]);
+ok(r.ko['p/more'] === '에이전트 메모리예요.' && r.asked.length === 1, 'a good first paragraph is kept, the made-up rest is cut', [r.ko, r.asked]);
+
 // Words the model gets wrong, put right only when the original has the English word.
 r = run({ 't/red': 'Autonomous agent for Red Team', 't/h': 'An agent harness', 't/cc': 'Use Claude Code and Codex', 't/bee': 'Honey shop software', 't/cloud': 'Write cloud code fast' },
   [['T', 'Red Team', '적팀을 위한 자율 에이전트입니다.'], ['T', 'agent harness', '에이전트 하우징을 제공합니다.'], ['T', 'Claude Code', '클라우드 코드, 코덱스를 씁니다.'], ['T', 'Honey', '허니 가게 프로그램입니다.'], ['T', 'cloud code', '클라우드 코드를 빠르게 씁니다.']]);
@@ -108,7 +114,9 @@ ok(r.cat['g/tool'] === '기타', 'still called a game: no field, 기타', r.cat)
 r = run({ ...web, 'm/driver': 'Kernel driver for graphics cards', 'm/edit': 'A photo editor' }, [['L', 'not about photos', 'web'], ['L', 'Kernel driver', 'graphics processing'], ['L', 'photo editor', 'image processing']]);
 ok(r.cat['m/driver'] === '웹' && r.cats.labels['m/edit'].k === 'image processing', 'a driver called graphics is asked about again, a photo editor is not', [r.cat, r.cats.labels]);
 r = run({ 'm/1': 'Music player', 'm/2': 'Voice changer', 'm/3': 'Whole songs' }, [['L', 'Music', 'music application'], ['L', 'Voice', 'audio processing'], ['L', 'songs', 'audio processing']]);
-ok(Object.values(r.cat).every((c) => c === '음악·소리'), 'music and sound are a group of their own', r.cat);
+ok(Object.values(r.cat).every((c) => c === '사진·영상·음악'), 'music and sound belong with photos and videos, and the name says so', r.cat);
+r = run({ 'm/cut': 'The open-source CapCut alternative' }, [['L', 'CapCut', 'video editing']], null, { cats: { labels: { 'm/cut': { s: 'The open-source CapCut alternative', k: 'unclear', v: 2 } }, groups: {} } });
+ok(r.cats.labels['m/cut'].k === 'video editing', 'left without a field though its words are about videos: asked again', r.cats.labels);
 r = run({ 'f/now': 'Here now' }, [], { 'f/old': { s: 'x', t: '옛 글', u: '2026-11-01' }, 'f/recent': { s: 'x', t: '요즘 글', u: '2026-12-10' } });
 ok(!r.cache['f/old'] && !!r.cache['f/recent'], 'forgotten 30 days after leaving the lists, not before', Object.keys(r.cache));
 console.log(bad ? `${bad} FAILED` : 'all passed'); process.exit(bad ? 1 : 0);
