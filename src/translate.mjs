@@ -62,7 +62,16 @@ const TERMS = [
   [/\bcodex\b/i, /코덱스/g, 'Codex'],
   [/\bopencode\b/i, /오픈\s?코드/g, 'OpenCode'],
   [/\bopenclaw\b/i, /오픈\s?클로(?!드)/g, 'OpenClaw'],
-  [/\bantigravity\b/i, /[앤안]티그래비티/g, 'Antigravity']
+  [/\bantigravity\b/i, /[앤안]티그래비티/g, 'Antigravity'],
+  // Chinese words the model leaves as they are.
+  [/任务管理器/, /任务管理器/g, '작업 관리자'],
+  [/抖音/, /抖音/g, '더우인'],
+  [/小红书/, /小红书/g, '샤오홍슈'],
+  [/飞书/, /飞书/g, '페이슈'],
+  [/钉钉/, /钉钉/g, '딩톡'],
+  [/B站/, /B站/g, '빌리빌리'],
+  [/高并发/, /[고高]并发/g, '동시 처리'],
+  [/简中|繁中|简体|繁体/, /한국어\s?\(간체/g, '중국어(간체']
 ];
 // The Korean ending after a word that no longer ends in a consonant (하우징을 -> 도구를).
 const ENDINGS = { 을: '를', 은: '는', 이: '가', 과: '와', 으로: '로' };
@@ -81,6 +90,14 @@ const PROMPT = (d) =>
   '- Use polite plain sentences (~해요 or ~입니다 style is fine). Do not add anything that is not in the text.\n' +
   '- Reply with the Korean translation only, no notes or quotes.\n\n' +
   d;
+
+// Words that are not in the source: a blank to fill in ("[Project Name]", "[Link]").
+// A source with brackets of its own may have them translated ("[NOTE: ...]").
+const BLANK = /\[[^\]\n]*\b(?:name|link|url|command|project|product|model|description)\b[^\]\n]*\]/gi;
+const madeUpBlank = (d, t) => (d.includes('[') ? (t.match(BLANK) || []).some((x) => !d.includes(x)) : /\[[^\]\n]+\]/.test(t));
+const onePar = (d) => !/\n\s*\n/.test(d.trim());
+// A translation kept from before that the rules of today would not take.
+const badKept = (c) => !!c.t && c.t !== c.s && (madeUpBlank(c.s, c.t) || (onePar(c.s) && !onePar(c.t)));
 
 async function ask(content, num_predict) {
   const res = await fetch(`${OLLAMA}/api/chat`, {
@@ -104,11 +121,11 @@ const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
 const bare = (x) => String(x).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
 
 // { t } a usable translation | { same: true } nothing to translate (only names) | null
-async function translate(d) {
-  let t = tidy((await ask(PROMPT(d.slice(0, 600)), 400)).replace(/^["'“”]+|["'“”]+$/g, '').trim());
+async function translate(d, again = false) {
+  let t = tidy((await ask(PROMPT(d.slice(0, 600)) + (again ? '\n\nThe text above is the whole description. Translate only that text. Do not write about the project in general and do not use square brackets.' : ''), 400)).replace(/^["'“”]+|["'“”]+$/g, '').trim());
   // One paragraph in, one paragraph out: after a short source the small model
   // sometimes goes on with paragraphs it made up.
-  if (!/\n\s*\n/.test(d.trim())) t = t.split(/\n\s*\n/)[0].trim().replace(/^["'“”]+|["'“”]+$/g, '').trim();
+  if (onePar(d)) t = t.split(/\n\s*\n/)[0].trim().replace(/^["'“”]+|["'“”]+$/g, '').trim();
   // The answer is the source again (a list of names): nothing to translate.
   // Not for Chinese or Japanese text: that is simply left untranslated.
   if (t && !HANGUL.test(t) && !CJK.test(d) && bare(t) === bare(d)) return { same: true };
@@ -116,6 +133,11 @@ async function translate(d) {
   if (!t || !HANGUL.test(t) || t.length > d.length * 2 + 80) {
     console.log(`  not used (${!t ? 'empty' : !HANGUL.test(t) ? 'no Korean' : 'too long'}): ${JSON.stringify(t.slice(0, 200))}`);
     return null;
+  }
+  // Blanks to fill in instead of a translation: asked once more, told not to.
+  if (madeUpBlank(d, t)) {
+    console.log(`  not used (blanks to fill in): ${JSON.stringify(t.slice(0, 200))}`);
+    return again ? null : translate(d, true);
   }
   return { t: fixTerms(d, t) };
 }
@@ -140,7 +162,8 @@ const FIELD_NAMES = [
   [/educat|learning|teaching/, '교육'],
   [/mobile|android|\bios\b/, '모바일 앱'],
   [/social/, '소셜 미디어'],
-  [/video|audio|media|stream|image|photo|graphic|television|music/, '사진·영상'],
+  [/music|audio|sound|voice/, '음악·소리'],
+  [/video|media|stream|image|photo|graphic|television/, '사진·영상'],
   [/design|user interface|\bui\b|\bart\b/, '디자인'],
   [/web/, '웹'],
   [/operating system|system software|virtuali|hardware|embedded|computer systems|system maintenance/, '운영체제·시스템'],
@@ -153,13 +176,17 @@ const FIELD_NAMES = [
 // as one only when the project's own words say something about games; if not, the
 // model is asked once more, told that it is not a game.
 const GAME_WORDS = /game|gaming|unity|unreal|godot|minecraft|roblox|steam|emulat|nintendo|xbox|playstation|ps[1-5]\b|\bgta\b|pixel|\brpg\b|chess|게임|游戏|遊戲|ゲーム/i;
-const oddGame = (label, name, d) => fieldName(label) === '게임' && !GAME_WORDS.test(`${name} ${d}`);
+// The same for photos and videos: a graphics card driver and a TV cleaner were called that.
+const MEDIA_WORDS = /video|movie|film|cinema|photo|image|picture|camera|graphic(?!s (?:card|driver))|media|youtube|tiktok|douyin|iptv|svg|vector|animat|motion|illustrat|\b3d\b|render|draw|paint|art\b|design|pixel|subtitle|영상|사진|그림|视频|影|图|抖音|剪辑|動画|写真/i;
+const ODD = { 게임: [GAME_WORDS, 'This project is not a game and not about games.'], '사진·영상': [MEDIA_WORDS, 'This project is not about photos, videos or graphics.'] };
+const oddField = (label, name, d) => { const o = ODD[fieldName(label)]; return o && !o[0].test(`${name} ${d}`) ? o[1] : null; };
 const NO_FIELD = 'unclear';   // no field: goes into 기타
 const askField = async (name, d, lang) => {
   const k = cleanLabel(await ask(LABEL_PROMPT(name, d, lang), 12));
-  if (!k || !oddGame(k, name, d)) return k;
-  const again = cleanLabel(await ask(LABEL_PROMPT(name, d, lang) + '\n\nThis project is not a game and not about games.', 12));
-  return !again || fieldName(again) === '게임' ? NO_FIELD : again;
+  const note = k && oddField(k, name, d);
+  if (!note) return k;
+  const again = cleanLabel(await ask(LABEL_PROMPT(name, d, lang) + `\n\n${note}`, 12));
+  return !again || oddField(again, name, d) ? NO_FIELD : again;
 };
 const fieldName = (label) => (FIELD_NAMES.find(([re]) => re.test(label)) || [])[1] || null;
 
@@ -243,6 +270,8 @@ async function main() {
   const cats = existsSync(CAT_IN) ? await readGz(CAT_IN) : { labels: {}, groups: {} };
   cats.ko = cats.ko || {};
   for (const c of Object.values(cache)) if (c && c.t) c.t = fixTerms(c.s, tidy(c.t));
+  // Not shown any more, and asked about again below (a first try).
+  for (const [k, c] of Object.entries(cache)) if (c && badKept(c)) cache[k] = { s: c.s, u: c.u };
   const di = data.fields.indexOf('description');
 
   if (!APPLY_ONLY) {
@@ -292,7 +321,7 @@ async function main() {
 
     // Name the field of each listed repository once, then group the names again.
     const li = data.fields.indexOf('language');
-    const unlabeled = data.repos.filter((r) => (r[di] || '') && (cats.labels[r[0]]?.s !== r[di] || cats.labels[r[0]]?.v !== LABEL_V || oddGame(cats.labels[r[0]].k, r[0], r[di])));
+    const unlabeled = data.repos.filter((r) => (r[di] || '') && (cats.labels[r[0]]?.s !== r[di] || cats.labels[r[0]]?.v !== LABEL_V || oddField(cats.labels[r[0]].k, r[0], r[di])));
     let labeled = 0, labelLeft = 0, labelErrors = 0;
     for (const r of unlabeled) {
       if (broken || Date.now() - t0 > MAX_MS) { labelLeft++; continue; }

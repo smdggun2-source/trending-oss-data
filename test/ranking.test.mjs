@@ -74,7 +74,9 @@ for (let id = 1; id <= 120; id++) {
   const days = new Map(); let sum = 0;
   const pace = Math.ceil(rnd() ** 3 * 200);
   for (let d = first; d <= snapDay - 2; d++) { const n = Math.floor((rnd() * 1.1 - 0.1) * pace); days.set(d, n); sum += n; }
-  const last = Math.floor(rnd() * pace * 2), before = 500 + Math.max(0, sum) + Math.floor(rnd() ** 4 * 60000);
+  const last = Math.floor(rnd() * pace * 2), had = 500 + Math.floor(rnd() ** 4 * 60000);
+  // Known since it was made: its stars are the ones of its days, nothing before.
+  const before = Math.max(0, sum) + (kind === 1 ? 0 : had);
   many[id] = { name: `m/${id}`, before, now: before + last, forks: 500, f: kind === 1 ? 1 : 0, first, days };
 }
 const g = run('ranking-many', many, 40);

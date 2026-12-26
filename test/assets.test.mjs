@@ -10,5 +10,7 @@ ok(/-> ok \| upload data-prev\.json\.gz upload data\.json\.gz/.test(line('has-fi
 ok(/-> stopped \| $/.test(line('has-file,download-fail').trimEnd() + ' '), 'H10: file there but download failed -> stopped, nothing uploaded', line('has-file,download-fail'));
 ok(/-> stopped \| $/.test(line('view-fail').trimEnd() + ' '), 'H10: release could not be read -> stopped, nothing uploaded', line('view-fail'));
 ok(/-> ok \| upload data\.json\.gz/.test(line('new-file')) && !/prev/.test(line('new-file')), 'file not there yet -> uploaded (first run)', line('new-file'));
+ok(/-> ok now \| *$/.test(line('read-gone-2')), 'a file being replaced by its own workflow: looked at again, the new one is read', line('read-gone-2'));
+ok(/-> ok older \| *$/.test(line('read-gone-99')), 'it stays away: the copy is read, and nothing is put back over it', line('read-gone-99'));
 console.log(bad ? `${bad} FAILED` : 'all passed');
 process.exit(bad ? 1 : 0);

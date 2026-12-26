@@ -46,10 +46,22 @@ async function searchOnce(q, page) {
   for (let attempt = 1; ; attempt++) {
     lastSearchAt = Date.now();
     searchCalls++;
-    const res = await fetch(url, {
-      headers: { Authorization: `Bearer ${TOKEN}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'trending-oss-data' }
-    });
-    if (res.ok) return res.json();
+    let res;
+    // A dropped connection, no answer for a minute or an answer cut off half
+    // way: asked again like a server error (one of these used to end the day's run).
+    try {
+      res = await fetch(url, {
+        signal: AbortSignal.timeout(60000),
+        headers: { Authorization: `Bearer ${TOKEN}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'trending-oss-data' }
+      });
+      if (res.ok) return await res.json();
+    } catch (e) {
+      const why = e.cause?.code || e.cause?.message || e.message;
+      if (attempt >= 6) throw new Error(`search failed (${why}) for "${q}" page ${page}`);
+      console.warn(`  no answer (${why}), waiting ${2 * 2 ** attempt}s (attempt ${attempt})`);
+      await sleep(2000 * 2 ** attempt);
+      continue;
+    }
     const limited = res.status === 403 || res.status === 429;
     if (attempt >= 6 || !(limited || res.status >= 500)) {
       throw new Error(`search failed ${res.status} for "${q}" page ${page}: ${await res.text()}`);

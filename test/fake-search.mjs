@@ -20,6 +20,10 @@ globalThis.fetch = async (url) => {
   const u = new URL(url), q = u.searchParams.get('q'), page = +u.searchParams.get('page');
   if (CASE === 'limits' && n === 3) return new Response('slow down', { status: 403, headers: { 'retry-after': '7' } });
   if (CASE === 'limits' && n === 6) return new Response('oops', { status: 502 });
+  // The connection drops: once on a first page, twice in a row, and an answer cut off half way.
+  if (CASE === 'dropped' && [2, 9, 10].includes(n)) throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'UND_ERR_SOCKET' } });
+  if (CASE === 'dropped' && n === 20) return new Response('{"total_count": 12, "ite');
+  if (CASE === 'gone') throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'UND_ERR_SOCKET' } });
   if (CASE === 'down') return new Response('oops', { status: 502 });
   const s = /stars:(>=)?(\d+)(?:\.\.(\d+))?/.exec(q), y = /created:(\d{4})/.exec(q);
   const lo = +s[2], hi = s[1] ? Infinity : +(s[3] || s[2]);

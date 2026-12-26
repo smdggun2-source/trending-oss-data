@@ -54,9 +54,19 @@ async function get(url) {
   for (let attempt = 1; ; attempt++) {
     if (Date.now() - started > MAX_MS) { outOfBudget = true; return null; }
     calls++;
-    const res = await fetch(url, {
-      headers: { Authorization: `Bearer ${TOKEN}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'trending-oss-data' }
-    });
+    let res, data;
+    // A dropped connection or an answer cut off half way is asked again.
+    try {
+      res = await fetch(url, {
+        signal: AbortSignal.timeout(60000),
+        headers: { Authorization: `Bearer ${TOKEN}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'trending-oss-data' }
+      });
+      if (res.ok) data = await res.json();
+    } catch (e) {
+      if (attempt >= 5) throw e;
+      await sleep(2000 * 2 ** attempt);
+      continue;
+    }
     // A missing header must not read as 0 (that would stop the run at once).
     const rh = res.headers.get('x-ratelimit-remaining');
     const remaining = rh === null ? Infinity : Number(rh);
@@ -64,7 +74,7 @@ async function get(url) {
       // Leave enough for the health checks of every listed repository (up to ~700) and publishing.
       if (remaining < 900) outOfBudget = true;
       const next = /<([^>]+)>;\s*rel="next"/.exec(res.headers.get('link') || '')?.[1] || null;
-      return { status: res.status, data: await res.json(), next };
+      return { status: res.status, data, next };
     }
     if (res.status === 404 || res.status === 451 || res.status === 422) return { status: res.status, data: null, next: null };
     const limited = res.status === 403 || res.status === 429;
@@ -77,7 +87,10 @@ async function get(url) {
   }
 }
 
-// Daily counts for one repository, days <= endDay. Fetches a second page only when the
+// Daily counts for one repository, days <= endDay. The snapshot was taken some
+// hours into the next day, so its stars hold a part of that day too. That part
+// goes to endDay, as when a snapshot is folded in; otherwise it is in no day at
+// all, and a project that rises fast on its first day looks much slower. Fetches a second page only when the
 // first 30 weeks suggest the year total could matter for the lists, or when the
 // repository has so many stars that it could reach the year lists whatever the
 // first page says (mayMatter; see yearCouldMatter).
@@ -86,6 +99,7 @@ async function backfill(id, stars, endDay, mayMatter = false) {
   let url = `https://api.github.com/repositories/${id}/stargazers/history`;
   let page = 0;
   let sinceCreation = false;
+  let snapPart = 0;   // stars of the snapshot's own day, up to now
   while (url) {
     const r = await get(url);
     if (!r) return null;
@@ -93,7 +107,7 @@ async function backfill(id, stars, endDay, mayMatter = false) {
     page++;
     for (const w of r.data) {
       const d0 = Math.floor(w.week / 86400);
-      w.days.forEach((n, i) => { if (d0 + i <= endDay && d0 + i > endDay - KEEP) counts.set(d0 + i, n); });
+      w.days.forEach((n, i) => { if (d0 + i <= endDay && d0 + i > endDay - KEEP) counts.set(d0 + i, n); if (d0 + i === endDay + 1) snapPart = n; });
     }
     if (!r.next) { sinceCreation = true; break; }
     const sum = [...counts.values()].reduce((a, b) => a + b, 0);
@@ -105,7 +119,29 @@ async function backfill(id, stars, endDay, mayMatter = false) {
   const first = counts.size ? Math.min(...counts.keys()) : endDay + 1;
   const c = [];
   for (let d = Math.max(first, endDay - KEEP + 1); d <= endDay; d++) c.push(counts.get(d) || 0);
-  return { s: stars, e: endDay, f: sinceCreation ? 1 : 0, c };
+  const r = { s: stars, e: endDay, f: sinceCreation ? 1 : 0, c };
+  // Known since creation: exactly what is missing. Otherwise the count of that
+  // day, only while it is still that day (later it holds stars of the next snapshot).
+  if (wholeLife(r)) addLost(r);
+  else if (c.length && Math.floor(Date.now() / DAY) === endDay + 1) c[c.length - 1] += Math.max(0, snapPart);
+  return r;
+}
+
+// Every day since the repository was made is known and kept.
+const wholeLife = (r) => r.f === 1 && r.c.length < KEEP;
+// All the stars of such a repository were received on the known days. Stars in
+// no day (the first snapshot's own day, not counted before 2026-12-27) are put
+// on the last day, or, for one counted for longer, on the day it reached 500
+// stars, which is when the snapshots first had it (they began on 2026-12-07).
+const FIRST_DAY = dayOf('2026-12-06');
+function addLost(r) {
+  const lost = r.s - r.c.reduce((a, b) => a + b, 0);
+  if (lost <= 0) return 0;
+  if (!r.c.length) { r.c.push(lost); return lost; }
+  let sum = 0, i = r.c.findIndex((n) => (sum += n) >= 500);
+  if (i < 0) i = r.c.length - 1;
+  r.c[Math.min(r.c.length - 1, Math.max(i, FIRST_DAY - (r.e - r.c.length + 1)))] += lost;
+  return lost;
 }
 
 // A year that is not fully known (fewer than 365 days, not since creation).
@@ -188,6 +224,12 @@ async function main() {
       changed = true;
     }
   }
+
+  // Stars that are in no day (see addLost). Once put right nothing is missing
+  // any more, so this changes a repository only once.
+  let found = 0;
+  for (const r of Object.values(repos)) if (wholeLife(r) && addLost(r)) found++;
+  if (found) { changed = true; console.log(`put the missing stars of the first day back for ${found} repositories`); }
 
   // 2a. Repositories whose year is not fully known but that could reach the year
   //     lists: read their older star days now, so none is left out unseen.

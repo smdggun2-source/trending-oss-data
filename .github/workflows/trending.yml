@@ -47,9 +47,9 @@ jobs:
           fetch_asset state history.json.gz in
           fetch_asset latest trending-latest.json.gz in
           for round in 1 2 3 4 5; do
-            rm -rf out && fetch_asset latest snapshot-latest.json.gz in
-            fetch_asset state translations.json.gz in
-            fetch_asset state categories.json.gz in
+            rm -rf out && fetch_asset latest snapshot-latest.json.gz in read
+            fetch_asset state translations.json.gz in read
+            fetch_asset state categories.json.gz in read
             node src/trending.mjs | tee -a "$GITHUB_STEP_SUMMARY"
             if [ -f out/history.json.gz ]; then
               gh release view state >/dev/null 2>&1 || gh release create state --title "State" --notes "Per-day star counts used to compute gains. Internal; the app reads trending-latest.json.gz from the latest release."

@@ -61,6 +61,19 @@ ok(r.ko['c/two'] === '짧은 한 줄입니다.', 'one paragraph in, one out', r.
 r = run({ 'c/long': 'Tiny' }, [['T', 'Tiny', '가'.repeat(200)]]);
 ok(r.ko['c/long'] === null, 'far longer than the original: not used');
 
+// Blanks to fill in instead of a translation.
+const blank = '이 프로젝트는 [Project Name]입니다. [Link]를 참조하십시오.';
+r = run({ 'p/one': 'Best practices for agents' }, [['T', 'square brackets', '에이전트를 위한 모범 사례예요.'], ['T', 'practices', blank]]);
+ok(r.ko['p/one'] === '에이전트를 위한 모범 사례예요.' && r.asked.length === 2, 'blanks to fill in: asked once more, the good answer is used', r.ko);
+r = run({ 'p/one': 'Best practices for agents' }, [['T', 'practices', blank]]);
+ok(r.ko['p/one'] === null && r.cache['p/one'].f === 1, 'blanks again: not shown, counts as one try', [r.ko, r.cache]);
+r = run({ 'p/old': 'Best practices for agents', 'p/two': 'Tools', 'p/src': 'Uses [3,null,4] as fallback', 'p/note': 'Lists [NOTE: closed]' }, [['T', 'practices', '모범 사례예요.'], ['T', 'Tools', '도구예요.']],
+  { 'p/old': { s: 'Best practices for agents', t: blank }, 'p/two': { s: 'Tools', t: '도구입니다.\n\n지어낸 문단입니다.' }, 'p/src': { s: 'Uses [3,null,4] as fallback', t: '[3,null,4]를 씁니다.' }, 'p/note': { s: 'Lists [NOTE: closed]', t: '목록 [참고: 닫힘]' } });
+ok(r.ko['p/old'] === '모범 사례예요.' && r.ko['p/two'] === '도구예요.' && r.asked.length === 2, 'kept from before with blanks or made-up paragraphs: translated again', [r.ko, r.asked]);
+ok(r.ko['p/src'] === '[3,null,4]를 씁니다.' && r.ko['p/note'] === '목록 [참고: 닫힘]', 'brackets that the source has are left alone', r.ko);
+r = run({ 'z/a': '现代任务管理器', 'z/b': '支持简中' }, [['T', '任务管理器', '현대 任务管理器는 좋아요.'], ['T', '简中', '한국어(간체/번체)를 지원해요.']]);
+ok(r.ko['z/a'] === '현대 작업 관리자는 좋아요.' && r.ko['z/b'] === '중국어(간체/번체)를 지원해요.', 'Chinese words left as they were, and Chinese called Korean, are put right', r.ko);
+
 // Words the model gets wrong, put right only when the original has the English word.
 r = run({ 't/red': 'Autonomous agent for Red Team', 't/h': 'An agent harness', 't/cc': 'Use Claude Code and Codex', 't/bee': 'Honey shop software', 't/cloud': 'Write cloud code fast' },
   [['T', 'Red Team', '적팀을 위한 자율 에이전트입니다.'], ['T', 'agent harness', '에이전트 하우징을 제공합니다.'], ['T', 'Claude Code', '클라우드 코드, 코덱스를 씁니다.'], ['T', 'Honey', '허니 가게 프로그램입니다.'], ['T', 'cloud code', '클라우드 코드를 빠르게 씁니다.']]);
@@ -91,6 +104,11 @@ r = run({ ...web, ...odd }, [['L', 'not a game', 'web'], ['L', 'gallery', 'game'
 ok(r.cat['g/tool'] === '웹' && r.cat['g/real'] === '기타', 'an odd game is asked about again, a real one stays a game', [r.cat, r.asked]);
 r = run({ ...web, ...odd }, [['L', 'gallery', 'game'], ['L', 'Nintendo', 'game']]);
 ok(r.cat['g/tool'] === '기타', 'still called a game: no field, 기타', r.cat);
+// The same for photos and videos.
+r = run({ ...web, 'm/driver': 'Kernel driver for graphics cards', 'm/edit': 'A photo editor' }, [['L', 'not about photos', 'web'], ['L', 'Kernel driver', 'graphics processing'], ['L', 'photo editor', 'image processing']]);
+ok(r.cat['m/driver'] === '웹' && r.cats.labels['m/edit'].k === 'image processing', 'a driver called graphics is asked about again, a photo editor is not', [r.cat, r.cats.labels]);
+r = run({ 'm/1': 'Music player', 'm/2': 'Voice changer', 'm/3': 'Whole songs' }, [['L', 'Music', 'music application'], ['L', 'Voice', 'audio processing'], ['L', 'songs', 'audio processing']]);
+ok(Object.values(r.cat).every((c) => c === '음악·소리'), 'music and sound are a group of their own', r.cat);
 r = run({ 'f/now': 'Here now' }, [], { 'f/old': { s: 'x', t: '옛 글', u: '2026-11-01' }, 'f/recent': { s: 'x', t: '요즘 글', u: '2026-12-10' } });
 ok(!r.cache['f/old'] && !!r.cache['f/recent'], 'forgotten 30 days after leaving the lists, not before', Object.keys(r.cache));
 console.log(bad ? `${bad} FAILED` : 'all passed'); process.exit(bad ? 1 : 0);

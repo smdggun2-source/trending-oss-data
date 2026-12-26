@@ -47,7 +47,7 @@ jobs:
         run: |
           source scripts/assets.sh
           mkdir -p in
-          gh release download latest -p trending-latest.json.gz -D in --clobber
+          fetch_asset latest trending-latest.json.gz in read
           # Existing caches that cannot be downloaded stop the run (no fresh restart over them).
           fetch_asset state translations.json.gz in
           fetch_asset state categories.json.gz in
